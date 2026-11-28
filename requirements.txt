@@ -1,0 +1,12 @@
+bleak>=0.22
+fastapi>=0.110
+uvicorn[standard]>=0.29
+cryptography>=42
+winrt-runtime>=2.0 ; sys_platform == "win32"
+winrt-Windows.UI.Notifications>=2.0 ; sys_platform == "win32"
+winrt-Windows.UI.Notifications.Management>=2.0 ; sys_platform == "win32"
+winrt-Windows.ApplicationModel>=2.0 ; sys_platform == "win32"
+winrt-Windows.Foundation>=2.0 ; sys_platform == "win32"
+winrt-Windows.Foundation.Collections>=2.0 ; sys_platform == "win32"
+winrt-Windows.Media.Control>=2.0 ; sys_platform == "win32"
+pycaw>=20240210 ; sys_platform == "win32"

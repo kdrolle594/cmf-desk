@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CMF Desk</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@700;900&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>CMF<span class="red">.</span>DESK</h1>
+  <div id="state" class="pill">OFFLINE</div>
+</header>
+
+<main>
+  <section class="card hero">
+    <div class="battery">
+      <div class="dotnum" id="batt">--</div>
+      <div class="label">BATTERY <span id="charging"></span></div>
+    </div>
+    <dl class="meta">
+      <dt>FIRMWARE</dt><dd id="fw">-</dd>
+      <dt>SERIAL</dt><dd id="sn">-</dd>
+      <dt>ADDRESS</dt><dd id="addr">-</dd>
+    </dl>
+  </section>
+
+  <section class="card" id="pairCard">
+    <h2>PAIR</h2>
+    <p class="hint">Turn your phone's Bluetooth off first. For first-time pairing, the watch may need a reset from Nothing X.</p>
+    <button id="scanBtn">SCAN</button>
+    <ul id="devices"></ul>
+  </section>
+
+  <section class="card">
+    <h2>CONTROLS</h2>
+    <div class="row">
+      <button data-act="find">FIND WATCH</button>
+      <button data-act="time">SYNC TIME</button>
+      <button id="testBtn">TEST NOTIFY</button>
+    </div>
+    <div class="row">
+      <button data-act="disconnect" class="ghost">DISCONNECT</button>
+      <button data-act="forget" class="ghost danger">FORGET WATCH</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>SETTINGS</h2>
+    <label class="toggle"><input type="checkbox" id="fwdNotif"><span></span>Forward PC notifications</label>
+    <label class="toggle"><input type="checkbox" id="mediaCtl"><span></span>Watch controls PC media</label>
+    <label class="block">Blocked apps (comma separated)
+      <input type="text" id="blocked" placeholder="Microsoft Teams, Steam">
+    </label>
+    <label class="block">Weather city
+      <input type="text" id="city" placeholder="e.g. Manchester">
+    </label>
+    <p class="hint" id="weatherInfo">Type a city and press Enter to show its weather on the watch.</p>
+  </section>
+
+  <section class="card">
+    <h2>LOG</h2>
+    <ol id="log"></ol>
+  </section>
+</main>
+
+<div id="offline" hidden>
+  <p class="dotnum small">NO BACKEND</p>
+  <p>Start the Python app: <code>python run.py</code></p>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

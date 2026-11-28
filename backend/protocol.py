@@ -1,0 +1,207 @@
+"""CMF Watch BLE protocol: packet framing, AES encryption, CRC.
+
+Ported from Gadgetbridge (AGPLv3) - CmfCharacteristic.java / CmfCommand.java.
+
+Packet layout (big-endian):
+  [0xF5][len:2][cmd1:2][chunk_count:2][chunk_index:2][cmd2:2][payload...]
+Encrypted payload = AES-128-CBC-PKCS7( data + crc32_le(data) )
+"""
+from __future__ import annotations
+
+import math
+import struct
+import zlib
+from enum import Enum
+
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+# --- BLE UUIDs ---
+SVC_CMD = "0000fff0-0000-1000-8000-00805f9b34fb"
+CHR_CMD_READ = "0000fff1-0000-1000-8000-00805f9b34fb"   # notify
+CHR_CMD_WRITE = "0000fff2-0000-1000-8000-00805f9b34fb"  # write
+SVC_DATA = "02f00000-0000-0000-0000-00000000ffe0"
+CHR_DATA_WRITE = "02f00000-0000-0000-0000-00000000ffe1"
+CHR_DATA_READ = "02f00000-0000-0000-0000-00000000ffe2"
+SVC_SHELL = "77d4e67c-2fe2-2334-0d35-9ccd078f529c"
+CHR_SHELL_WRITE = "77d4ff01-2fe2-2334-0d35-9ccd078f529c"
+CHR_SHELL_READ = "77d4ff02-2fe2-2334-0d35-9ccd078f529c"
+
+AES_IV = bytes([0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
+                0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x5A])
+HEADER = 0xF5
+A5 = b"\xa5"  # "proof of encryption" byte used in many single payloads
+
+
+class Cmd(Enum):
+    ACTIVITY_DATA = (0x0056, 0x0001)
+    ACTIVITY_FETCH_1 = (0xFFFF, 0x8005)
+    ACTIVITY_FETCH_2 = (0xFFFF, 0x9057)
+    ACTIVITY_FETCH_ACK_1 = (0xFFFF, 0x0005)
+    ACTIVITY_FETCH_ACK_2 = (0xFFFF, 0xA057)
+    HEART_RATE_WORKOUT = (0x00E0, 0x0001)
+    LANGUAGE_RET = (0xFFFF, 0xA06B)
+    WORKOUT_GPS = (0xFFFF, 0xA05A)
+    WEATHER_SET_1 = (0xFFFF, 0x906B)
+    WORKOUT_SUMMARY = (0x0057, 0x0001)
+    WORKOUT_SUMMARY_V3 = (0x0160, 0x0001)
+    ALARMS_SET = (0x0063, 0x0001)
+    APP_NOTIFICATION = (0x0065, 0x0001)
+    AUTH_NONCE_REPLY = (0xFFFF, 0x004C)
+    AUTH_NONCE_REQUEST = (0xFFFF, 0x804B)
+    AUTH_PAIR_REPLY = (0xFFFF, 0x0048)
+    AUTH_PAIR_REQUEST = (0xFFFF, 0x8047)
+    AUTH_PHONE_NAME = (0xFFFF, 0x8049)
+    AUTH_WATCH_MAC = (0xFFFF, 0x0049)
+    AUTH_FAILED = (0xFFFF, 0xA061)
+    AUTHENTICATED_CONFIRM_REPLY = (0xFFFF, 0x0004)
+    AUTHENTICATED_CONFIRM_REQUEST = (0xFFFF, 0x804D)
+    BATTERY = (0x005C, 0x0001)
+    TRIGGER_SYNC = (0x005C, 0x0002)
+    DO_NOT_DISTURB = (0x0099, 0x0001)
+    FIND_PHONE = (0x005B, 0x0001)
+    FIND_WATCH = (0x005D, 0x0001)
+    FIRMWARE_VERSION_GET = (0xFFFF, 0x8006)
+    FIRMWARE_VERSION_RET = (0xFFFF, 0x0006)
+    HEART_RATE_MANUAL_AUTO = (0x0053, 0x0001)
+    HEART_RATE_RESTING = (0x00DA, 0x0001)
+    MUSIC_BUTTON = (0xFFFF, 0xA05D)
+    MUSIC_INFO_ACK = (0xFFFF, 0xA05C)
+    MUSIC_INFO_SET = (0xFFFF, 0x905C)
+    SERIAL_NUMBER_GET = (0x00DE, 0x0002)
+    SERIAL_NUMBER_RET = (0x00DE, 0x0001)
+    SLEEP_DATA = (0x0058, 0x0001)
+    SPO2 = (0x0055, 0x0001)
+    STRESS = (0x009D, 0x0001)
+    TIME = (0xFFFF, 0x8004)
+
+    @classmethod
+    def from_codes(cls, c1: int, c2: int) -> "Cmd | None":
+        for c in cls:
+            if c.value == (c1, c2):
+                return c
+        return None
+
+
+PLAINTEXT_CMDS = {Cmd.AUTH_PAIR_REQUEST, Cmd.AUTH_PAIR_REPLY}
+
+# Notification icon codes (subset)
+ICON = {"sms": 0, "whatsapp": 8, "telegram": 12, "messenger": 13, "facebook": 17,
+        "instagram": 18, "discord": 21, "gmail": 27, "outlook": 29, "unknown": 255}
+
+# Music button codes from the watch
+MUSIC_BUTTONS = {0x0001: "pause", 0x0101: "play", 0x0102: "next",
+                 0x0002: "previous", 0x0003: "volume_down", 0x0103: "volume_up"}
+
+
+def crc32_le(data: bytes) -> bytes:
+    return struct.pack("<I", zlib.crc32(data) & 0xFFFFFFFF)
+
+
+def aes_encrypt(data: bytes, key: bytes) -> bytes:
+    p = padding.PKCS7(128).padder()
+    padded = p.update(data) + p.finalize()
+    enc = Cipher(algorithms.AES(key), modes.CBC(AES_IV)).encryptor()
+    return enc.update(padded) + enc.finalize()
+
+
+def aes_decrypt(data: bytes, key: bytes) -> bytes:
+    dec = Cipher(algorithms.AES(key), modes.CBC(AES_IV)).decryptor()
+    padded = dec.update(data) + dec.finalize()
+    u = padding.PKCS7(128).unpadder()
+    return u.update(padded) + u.finalize()
+
+
+def build_packets(cmd: Cmd, payload: bytes, key: bytes | None, mtu: int = 247) -> list[bytes]:
+    """Split payload into one or more BLE write packets."""
+    encrypted = cmd not in PLAINTEXT_CMDS
+    chunks: list[bytes] = []
+
+    if encrypted:
+        if key is None:
+            raise ValueError(f"{cmd.name} needs a session key")
+        if not payload:
+            chunks = [b""]
+        else:
+            max_enc = ((mtu - 11) // 16) * 16
+            max_plain = max_enc - 4 - 1
+            n = math.ceil(len(payload) / max_plain)
+            for i in range(n):
+                part = payload[i * max_plain:(i + 1) * max_plain]
+                chunks.append(aes_encrypt(part + crc32_le(part), key))
+    else:
+        size = mtu - 20
+        n = max(1, math.ceil(len(payload) / size))
+        for i in range(n):
+            part = payload[i * size:(i + 1) * size]
+            chunks.append(part + crc32_le(part))
+
+    c1, c2 = cmd.value
+    return [
+        struct.pack(">BHHHHH", HEADER, len(ch), c1, len(chunks), i + 1, c2) + ch
+        for i, ch in enumerate(chunks)
+    ]
+
+
+class Reassembler:
+    """Parses incoming notify packets and joins multi-chunk messages."""
+
+    def __init__(self) -> None:
+        self.key: bytes | None = None
+        self._buf: dict[Cmd, tuple[int, bytearray]] = {}
+
+    def feed(self, data: bytes) -> tuple[Cmd | None, bytes, tuple[int, int]] | None:
+        """Returns (cmd, payload, raw_codes) when a full message is ready, else None."""
+        if len(data) < 11 or data[0] != HEADER:
+            return None
+        length, c1, count, idx, c2 = struct.unpack(">HHHHH", data[1:11])
+        cmd = Cmd.from_codes(c1, c2)
+        body = data[11:]
+
+        payload = b""
+        if length > 0:
+            if cmd is None or cmd not in PLAINTEXT_CMDS:
+                if self.key is None:
+                    return None
+                try:
+                    dec = aes_decrypt(body[:length], self.key)
+                except ValueError:
+                    if cmd == Cmd.AUTH_FAILED:
+                        return (cmd, b"", (c1, c2))
+                    return None
+                payload, crc = dec[:-4], dec[-4:]
+                if crc32_le(payload) != crc:
+                    return None
+            else:
+                payload = body
+
+        if count <= 1:
+            return (cmd, payload, (c1, c2))
+
+        if cmd is None:
+            return None
+        expected, buf = self._buf.get(cmd, (1, bytearray()))
+        if idx != expected:
+            if idx != 1:
+                return None
+            buf = bytearray()
+        buf += payload
+        if idx != count:
+            self._buf[cmd] = (idx + 1, buf)
+            return None
+        self._buf.pop(cmd, None)
+        return (cmd, bytes(buf), (c1, c2))
+
+
+def _fixed(text: str, size: int) -> bytes:
+    """UTF-8, cut to size-1 bytes without splitting a character, zero-padded to size."""
+    b = text.encode()[:size - 1].decode(errors="ignore").encode()
+    return b.ljust(size, b"\0")
+
+
+def music_info_payload(playing: bool | None, volume: int = 0, volume_max: int = 15,
+                       track: str = "", artist: str = "") -> bytes:
+    """MUSIC_INFO_SET body (from Gadgetbridge): state, volume, max volume, track[64], artist[64].
+    state: 0x02 playing, 0x01 paused, 0x00 nothing playing."""
+    state = 0x00 if playing is None else (0x02 if playing else 0x01)
+    return bytes([state, volume & 0xFF, volume_max & 0xFF]) + _fixed(track, 64) + _fixed(artist, 64)
