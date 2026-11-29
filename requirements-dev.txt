@@ -1,0 +1,4 @@
+-r requirements.txt
+# tests only (starlette's TestClient needs httpx2)
+httpx2
+pytest

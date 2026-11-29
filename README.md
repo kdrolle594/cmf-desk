@@ -15,6 +15,11 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
 - "Find phone" on the watch makes the laptop beep
 - Weather on the watch (today, 24 hours, 6 days) for a city you type in Settings, from Open-Meteo (no account needed)
 - Find watch, sync time, test notification
+- Health: steps, heart rate, SpO2, stress and sleep synced from the watch every 30 minutes
+  and on connect, stored only on this PC (`%APPDATA%\CMFDesk\health.db`), shown in the
+  Today, Sleep and Trends tabs with local insights
+- Tray icon with Open / Sync now / Start with Windows / Quit, and a reminder if the watch
+  hasn't synced in 2 days
 
 ## Setup
 1. Install **Python 3.11+** from python.org and tick "Add to PATH".
@@ -36,6 +41,13 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
    python run.py --debug
    ```
    The browser opens at http://localhost:8765. Click SCAN, then CONNECT.
+   Or run it from the system tray (no console window):
+   ```
+   pythonw run.py --tray
+   ```
+   Tick **Start with Windows** in the tray menu to start it at sign-in (it then runs with
+   `--no-browser`). Only one copy runs at a time; starting another opens the running one.
+   Tray mode logs to `%APPDATA%\CMFDesk\cmfdesk.log`.
 6. Install as an app: in Edge or Chrome, click the install icon in the address bar.
 7. Allow notification access: Settings → Privacy & security → Notifications → let apps access notifications.
 
@@ -54,13 +66,15 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
 | `backend/weather.py` | Open-Meteo forecast → watch weather message |
 | `backend/nowplaying.py` | Reads Windows now-playing + volume, keeps the watch's music screen in sync |
 | `backend/server.py` | FastAPI REST + WebSocket, serves the PWA |
+| `backend/healthparse.py`, `healthdb.py`, `sync.py` | Health packet parsers, SQLite store, sync engine |
+| `backend/insights.py` | Local insight rules for the Trends tab |
+| `backend/tray.py`, `pcactivity.py` | Tray icon, Start with Windows, last-PC-use time per night |
 | `web/` | The PWA: UI, manifest and service worker |
 | `scan.py` | Standalone BLE scanner/debug tool |
-| `tests/` | Protocol tests with a simulated watch (`python -m pytest tests`) |
+| `tests/` | Tests with a simulated watch: `pip install -r requirements-dev.txt`, then `python -m pytest tests` |
 
 ## Next steps
-- Health data sync (steps, heart rate, sleep, SpO2): port `CmfActivitySync.java`
-- Tray icon + start with Windows; bundle into an .exe with PyInstaller
+- Bundle into an .exe with PyInstaller
 
 ## Status / honesty
 The protocol is ported from Gadgetbridge's CMF Watch Pro / Pro 2 code. Gadgetbridge

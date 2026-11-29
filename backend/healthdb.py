@@ -1,0 +1,397 @@
+"""SQLite health store and query helpers. Stdlib only; safe to call from asyncio code."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import threading
+import time
+from datetime import date as Date, datetime, time as Time, timedelta, tzinfo
+from pathlib import Path
+
+from .healthparse import ParsedRows
+
+SCHEMA_VERSION = "2"  # 2: end-of-day activity records removed
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS sync(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at REAL,
+  finished_at REAL, status TEXT, since_ts INTEGER, counts_json TEXT);
+CREATE TABLE IF NOT EXISTS raw_packet(id INTEGER PRIMARY KEY AUTOINCREMENT, sync_id INTEGER,
+  received_at REAL, cmd1 INTEGER, cmd2 INTEGER, payload BLOB);
+CREATE TABLE IF NOT EXISTS activity(ts INTEGER PRIMARY KEY, steps INTEGER, distance_m INTEGER,
+  calories INTEGER);
+CREATE TABLE IF NOT EXISTS heart_rate(ts INTEGER PRIMARY KEY, bpm INTEGER);
+CREATE TABLE IF NOT EXISTS resting_hr(ts INTEGER PRIMARY KEY, bpm INTEGER);
+CREATE TABLE IF NOT EXISTS spo2(ts INTEGER PRIMARY KEY, pct INTEGER);
+CREATE TABLE IF NOT EXISTS stress(ts INTEGER PRIMARY KEY, value INTEGER);
+CREATE TABLE IF NOT EXISTS sleep_session(start INTEGER PRIMARY KEY, wake INTEGER, meta BLOB);
+CREATE TABLE IF NOT EXISTS sleep_stage(session_start INTEGER, ts INTEGER, duration_s INTEGER,
+  stage INTEGER, PRIMARY KEY(session_start, ts));
+CREATE TABLE IF NOT EXISTS pc_activity(night TEXT PRIMARY KEY, last_input_ts INTEGER);
+CREATE INDEX IF NOT EXISTS raw_packet_sync ON raw_packet(sync_id);
+"""
+_DATE_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_RANGE_DAYS = {"4w": 28, "3m": 90, "1y": 365, "all": None}
+METRICS = ("steps", "sleep_min", "resting_hr", "spo2", "stress", "deep_min")
+NIGHT_START_H, NIGHT_END_H = 20, 8
+MIN_PREV_DAYS = 5   # a trend change needs this many days in the previous period (as insights)
+
+
+def _pdate(s: str) -> Date:
+    if not isinstance(s, str) or not _DATE_RX.match(s):
+        raise ValueError(f"bad date: {s!r}")
+    return Date.fromisoformat(s)
+
+
+def _mean(vals: list[float]) -> float | None:
+    return sum(vals) / len(vals) if vals else None
+
+
+class HealthDB:
+    def __init__(self, path: Path, tz: tzinfo | None = None):
+        self.path = Path(path)
+        self.tz = tz  # None = system local zone (DST-aware)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.executescript(_SCHEMA)
+            self._conn.execute("INSERT OR IGNORE INTO meta VALUES('schema_version', ?)",
+                               (SCHEMA_VERSION,))
+            ver = self._conn.execute("SELECT value FROM meta WHERE key='schema_version'"
+                                     ).fetchone()[0]
+            if ver == "1":
+                bad = [(t,) for t, in self._conn.execute(
+                    "SELECT ts FROM activity WHERE ts % 60 >= 55") if self._end_of_day(t)]
+                self._conn.executemany("DELETE FROM activity WHERE ts=?", bad)
+                self._conn.execute("UPDATE meta SET value=? WHERE key='schema_version'",
+                                   (SCHEMA_VERSION,))
+            self._conn.commit()
+
+    def _end_of_day(self, ts: int) -> bool:
+        """The watch's 23:59:55 activity record repeats stale steps/distance (seen on every
+        day of real data), so it is not a running total. Its raw packet is still kept."""
+        t = self._local(ts)
+        return t.hour == 23 and t.minute == 59 and t.second >= 55
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # --- plumbing -------------------------------------------------------
+    def _q(self, sql: str, args: tuple = ()) -> list[tuple]:
+        with self._lock:
+            return self._conn.execute(sql, args).fetchall()
+
+    def _w(self, sql: str, args: tuple = ()):
+        with self._lock:
+            cur = self._conn.execute(sql, args)
+            self._conn.commit()
+            return cur
+
+    def _local(self, ts: int) -> datetime:
+        return datetime.fromtimestamp(ts, self.tz)
+
+    def _at(self, d: Date, hour: int = 0) -> int:
+        return int(datetime.combine(d, Time(hour), tzinfo=self.tz).timestamp())
+
+    def _day_range(self, d: Date) -> tuple[int, int]:
+        return self._at(d), self._at(d + timedelta(days=1))
+
+    def _ldate(self, ts: int) -> str:
+        return self._local(ts).date().isoformat()
+
+    # --- sync bookkeeping -------------------------------------------------
+    def start_sync(self) -> int:
+        return self._w("INSERT INTO sync(started_at, status) VALUES(?, 'running')",
+                       (time.time(),)).lastrowid
+
+    def finish_sync(self, sync_id: int, status: str, since_ts: int | None, counts: dict) -> None:
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sync SET finished_at=?, status=?, since_ts=?, counts_json=? WHERE id=?",
+                (now, status, since_ts, json.dumps(counts), sync_id))
+            if status in ("ok", "partial"):
+                self._conn.execute("INSERT OR REPLACE INTO meta VALUES('last_sync', ?)",
+                                   (repr(now),))
+            self._conn.commit()
+
+    def add_raw(self, sync_id: int, cmd1: int, cmd2: int, payload: bytes) -> None:
+        self._w("INSERT INTO raw_packet(sync_id, received_at, cmd1, cmd2, payload)"
+                " VALUES(?,?,?,?,?)", (sync_id, time.time(), cmd1, cmd2, bytes(payload)))
+
+    def last_sync(self) -> float | None:
+        r = self._q("SELECT value FROM meta WHERE key='last_sync'")
+        return float(r[0][0]) if r else None
+
+    def get_meta(self, key: str) -> str | None:
+        r = self._q("SELECT value FROM meta WHERE key=?", (key,))
+        return r[0][0] if r else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self._w("INSERT OR REPLACE INTO meta VALUES(?, ?)", (key, value))
+
+    def has_syncs(self) -> bool:
+        return bool(self._q("SELECT 1 FROM sync LIMIT 1"))
+
+    # --- storing ----------------------------------------------------------
+    def store(self, rows: ParsedRows) -> dict[str, int]:
+        """Upsert rows; returns the number of NEW rows per table. Sleep sessions never shrink."""
+        plan = [
+            ("activity", "INSERT OR REPLACE INTO activity VALUES(?,?,?,?)",
+             [r for r in rows.activity if not self._end_of_day(r[0])]),
+            ("heart_rate", "INSERT OR REPLACE INTO heart_rate VALUES(?,?)", rows.heart_rate),
+            ("resting_hr", "INSERT OR REPLACE INTO resting_hr VALUES(?,?)", rows.resting_hr),
+            ("spo2", "INSERT OR REPLACE INTO spo2 VALUES(?,?)", rows.spo2),
+            ("stress", "INSERT OR REPLACE INTO stress VALUES(?,?)", rows.stress),
+            ("sleep_session",
+             "INSERT INTO sleep_session VALUES(?,?,?) ON CONFLICT(start) DO UPDATE SET "
+             "wake=max(wake, excluded.wake), meta=excluded.meta", rows.sleep_sessions),
+            ("sleep_stage", "INSERT OR REPLACE INTO sleep_stage VALUES(?,?,?,?)",
+             rows.sleep_stages),
+        ]
+        # A newer snapshot is the watch's current view of the span it covers: older stages
+        # overlapping that span are replaced (the watch merges/revises stages). Stages outside
+        # it are kept, so a later sync that only sends the rest of a night loses nothing.
+        # A snapshot that ends earlier than the stored session is older (re-sent): its stages
+        # are dropped so it can't overwrite the newer view.
+        counts: dict[str, int] = {}
+        with self._lock:
+            stored = dict(self._conn.execute("SELECT start, wake FROM sleep_session").fetchall())
+            older = {st for st, wake, _ in rows.sleep_sessions if wake < stored.get(st, wake)}
+            stages = [r for r in rows.sleep_stages if r[0] not in older]
+            plan[-1] = (*plan[-1][:2], stages)
+            spans: dict[int, list[int]] = {}
+            for sess, t, dur, _stage in stages:
+                lo_hi = spans.setdefault(sess, [t, t + dur])
+                lo_hi[0], lo_hi[1] = min(lo_hi[0], t), max(lo_hi[1], t + dur)
+            try:
+                for sess, (lo, hi) in spans.items():
+                    self._conn.execute("DELETE FROM sleep_stage WHERE session_start=? AND ts<? "
+                                       "AND ts+duration_s>?", (sess, hi, lo))
+                for table, sql, data in plan:
+                    before = self._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    if data:
+                        self._conn.executemany(sql, data)
+                    counts[table] = max(0, self._conn.execute(
+                        f"SELECT COUNT(*) FROM {table}").fetchone()[0] - before)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return counts
+
+    # --- day --------------------------------------------------------------
+    def _activity_rows(self, d: Date) -> list[tuple]:
+        lo, hi = self._day_range(d)
+        return self._q("SELECT ts, steps, distance_m, calories FROM activity "
+                       "WHERE ts>=? AND ts<? ORDER BY ts", (lo, hi))
+
+    def _hourly(self, d: Date) -> list[int]:
+        out, prev = [0] * 24, 0
+        for ts, steps, _, _ in self._activity_rows(d):
+            out[self._local(ts - 1).hour] += max(0, steps - prev)   # snapshot ends the hour
+            prev = steps
+        return out
+
+    def days(self) -> list[str]:
+        """Local dates with activity records (what step comparisons can use)."""
+        return sorted({self._ldate(r[0]) for r in self._q("SELECT ts FROM activity")})
+
+    def nights(self) -> list[str]:
+        """Nights (morning dates) with a sleep session; naps don't count."""
+        keys = {self._night_key(s) for s, in self._q("SELECT start FROM sleep_session")}
+        return sorted(k for k in keys if k)
+
+    def day(self, date: str) -> dict:
+        d = _pdate(date)
+        lo, hi = self._day_range(d)
+        act = self._activity_rows(d)
+        last = act[-1] if act else None
+        rhr = self._q("SELECT bpm FROM resting_hr WHERE ts>=? AND ts<? ORDER BY ts DESC LIMIT 1",
+                      (lo, hi))
+        sp = self._q("SELECT AVG(pct) FROM spo2 WHERE ts>=? AND ts<?", (lo, hi))[0][0]
+        stamps = [r[0] for r in act]
+        for t in ("heart_rate", "resting_hr", "spo2", "stress"):
+            m = self._q(f"SELECT MAX(ts) FROM {t} WHERE ts>=? AND ts<?", (lo, hi))[0][0]
+            if m is not None:
+                stamps.append(m)
+        return {
+            "hourly": self._hourly(d),
+            "steps": max((r[1] for r in act), default=0),
+            "km": round(last[2] / 1000, 2) if last else 0.0,
+            "kcal": last[3] & 0xFFFF if last else 0,   # low 16 bits; high half unknown
+            "resting_hr": rhr[0][0] if rhr else None,
+            "spo2": round(sp) if sp is not None else None,
+            "last_ts": max(stamps) if stamps else None,
+        }
+
+    def compare(self, date: str, with_: str) -> list[int]:
+        d = _pdate(date)
+        if with_ == "yesterday":
+            return self._hourly(d - timedelta(days=1))
+        if with_ == "average":
+            have = set(self.days())
+            series = [self._hourly(d - timedelta(days=i)) for i in range(1, 31)
+                      if (d - timedelta(days=i)).isoformat() in have]
+            if not series:
+                return [0] * 24
+            return [round(sum(h) / len(series)) for h in zip(*series)]
+        return self._hourly(_pdate(with_))
+
+    # --- sleep ------------------------------------------------------------
+    def _sessions(self, lo: int, hi: int) -> list[dict]:
+        out = []
+        for start, wake in self._q("SELECT start, wake FROM sleep_session "
+                                   "WHERE start>=? AND start<? ORDER BY start", (lo, hi)):
+            stages = [(ts, dur, st) for ts, dur, st in self._q(
+                "SELECT ts, duration_s, stage FROM sleep_stage WHERE session_start=? "
+                "ORDER BY ts", (start,))]
+            totals = {k: 0 for k in (1, 2, 3, 4)}
+            for _, dur, st in stages:
+                if st in totals:
+                    totals[st] += dur
+            out.append({"start": start, "wake": wake, "stages": stages, "totals": totals})
+        return out
+
+    def night(self, date: str) -> dict | None:
+        d = _pdate(date)
+        night = self._sessions(self._at(d - timedelta(days=1), NIGHT_START_H),
+                               self._at(d, NIGHT_END_H))
+        naps = self._sessions(self._at(d, NIGHT_END_H), self._at(d, NIGHT_START_H))
+        if not night and not naps:
+            return None
+        totals = {k: sum(s["totals"][k] for s in night) for k in (1, 2, 3, 4)}
+        return {
+            "sessions": [{"start": s["start"], "wake": s["wake"]} for s in night],
+            "stages": sorted(x for s in night for x in s["stages"]),
+            "totals": totals,
+            "start": min((s["start"] for s in night), default=None),
+            "wake": max((s["wake"] for s in night), default=None),
+            "naps": naps,
+        }
+
+    def _night_key(self, start: int) -> str | None:
+        """Date a session's night ends on, or None for a nap."""
+        t = self._local(start)
+        if t.hour >= NIGHT_START_H:
+            return (t.date() + timedelta(days=1)).isoformat()
+        if t.hour < NIGHT_END_H:
+            return t.date().isoformat()
+        return None
+
+    # --- trends -----------------------------------------------------------
+    def _daily(self, lo: int, hi: int) -> dict[str, dict[str, float]]:
+        """metric -> {local date -> value} for data with ts in [lo, hi)."""
+        out: dict[str, dict[str, float]] = {m: {} for m in METRICS}
+        steps: dict[str, int] = {}
+        for ts, n in self._q("SELECT ts, steps FROM activity WHERE ts>=? AND ts<?", (lo, hi)):
+            k = self._ldate(ts)
+            steps[k] = max(steps.get(k, 0), n)
+        out["steps"] = {k: float(v) for k, v in steps.items()}
+        for metric, table, col in (("resting_hr", "resting_hr", "bpm"), ("spo2", "spo2", "pct"),
+                                   ("stress", "stress", "value")):
+            acc: dict[str, list[int]] = {}
+            for ts, v in self._q(f"SELECT ts, {col} FROM {table} WHERE ts>=? AND ts<?",
+                                 (lo, hi)):
+                acc.setdefault(self._ldate(ts), []).append(v)
+            out[metric] = {k: sum(v) / len(v) for k, v in acc.items()}
+        sleep: dict[str, float] = {}
+        deep: dict[str, float] = {}
+        # From 20:00 the evening before `lo`, so the first night of the span is complete.
+        night_lo = (self._at(self._local(lo).date() - timedelta(days=1), NIGHT_START_H)
+                    if lo > 2 * 86400 else lo)   # lo=0 means "everything"
+        for start, in self._q("SELECT start FROM sleep_session WHERE start>=? AND start<?",
+                              (night_lo, hi)):
+            key = self._night_key(start)
+            if key is None:
+                continue
+            for dur, st in self._q("SELECT duration_s, stage FROM sleep_stage "
+                                   "WHERE session_start=?", (start,)):
+                if st in (1, 2, 3):
+                    sleep[key] = sleep.get(key, 0.0) + dur / 60
+                if st == 1:
+                    deep[key] = deep.get(key, 0.0) + dur / 60
+            deep.setdefault(key, 0.0)
+        out["sleep_min"], out["deep_min"] = sleep, deep
+        return out
+
+    def series(self, lo: str, hi: str) -> dict[str, dict[str, float]]:
+        """metric -> {date -> value} for local dates lo..hi inclusive (sleep keyed by the
+        morning date; naps excluded). Read-only helper for insights."""
+        a, b = _pdate(lo), _pdate(hi)
+        data = self._daily(self._at(a - timedelta(days=1)), self._at(b + timedelta(days=1)))
+        return {m: {k: v for k, v in s.items() if lo <= k <= hi} for m, s in data.items()}
+
+    def bedtimes(self, lo: str, hi: str) -> dict[str, int]:
+        """night (morning date) -> start ts of its first session, for nights lo..hi."""
+        a, b = _pdate(lo), _pdate(hi)
+        out: dict[str, int] = {}
+        for start, in self._q("SELECT start FROM sleep_session WHERE start>=? AND start<? "
+                              "ORDER BY start", (self._at(a - timedelta(days=1), NIGHT_START_H),
+                                                 self._at(b, NIGHT_END_H))):
+            key = self._night_key(start)
+            if key is not None and lo <= key <= hi:
+                out.setdefault(key, start)
+        return out
+
+    def hourly(self, date: str) -> list[int]:
+        return self._hourly(_pdate(date))
+
+    def local_dt(self, ts: int) -> datetime:
+        return self._local(ts)
+
+    def first_day(self) -> str | None:
+        """Earliest local date with any health data."""
+        lows = [r[0] for t in ("activity", "resting_hr", "spo2", "stress")
+                for r in self._q(f"SELECT MIN(ts) FROM {t}") if r[0] is not None]
+        s = self._q("SELECT MIN(start) FROM sleep_session")[0][0]
+        if s is not None:
+            lows.append(s)
+        return self._ldate(min(lows)) if lows else None
+
+    def trends(self, range_: str, today: str) -> dict:
+        if range_ not in _RANGE_DAYS:
+            raise ValueError(f"unknown range: {range_!r}")
+        t = _pdate(today)
+        n = _RANGE_DAYS[range_]
+        end = self._at(t + timedelta(days=1))
+        if n is None:
+            cur_lo, prev_lo = 0, None
+        else:
+            cur_lo = self._at(t - timedelta(days=n - 1))
+            prev_lo = self._at(t - timedelta(days=2 * n - 1))
+        data = self._daily(prev_lo if prev_lo is not None else 0, end)
+        first_d = self._ldate(prev_lo) if prev_lo is not None else "0000-00-00"
+        result = {}
+        for m in METRICS:
+            series = {k: v for k, v in data[m].items() if first_d <= k <= today}
+            lo_d = self._ldate(cur_lo) if n is not None else "0000-00-00"
+            cur = sorted((k, v) for k, v in series.items() if k >= lo_d)
+            # Today's step count is a partial day: drawn, but kept out of the average.
+            avg = _mean([v for k, v in cur if not (m == "steps" and k == today)])
+            prev_avg, prev = None, []
+            if prev_lo is not None:
+                prev = [v for k, v in series.items() if k < lo_d]
+                prev_avg = _mean(prev)
+            change = None
+            if avg is not None and prev_avg and len(prev) >= MIN_PREV_DAYS:
+                change = (avg - prev_avg) / prev_avg
+            weeks: dict[Date, list[float]] = {}
+            for k, v in cur:
+                dd = Date.fromisoformat(k)
+                weeks.setdefault(dd - timedelta(days=dd.weekday()), []).append(v)
+            result[m] = {
+                "daily": cur,
+                "weekly": [(w.isoformat(), _mean(v)) for w, v in sorted(weeks.items())],
+                "avg": avg, "prev_avg": prev_avg, "change": change,
+            }
+        return result
+
+    # --- PC activity --------------------------------------------------------
+    def set_pc_activity(self, night: str, ts: int) -> None:
+        self._w("INSERT OR REPLACE INTO pc_activity VALUES(?,?)", (night, ts))
+
+    def pc_activity(self) -> dict[str, int]:
+        return dict(self._q("SELECT night, last_input_ts FROM pc_activity"))

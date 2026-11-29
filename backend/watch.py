@@ -14,11 +14,12 @@ from bleak import BleakClient, BleakScanner
 
 from . import config
 from .protocol import (A5, CHR_CMD_READ, CHR_CMD_WRITE, CHR_DATA_READ, CHR_SHELL_READ,
-                       CHR_SHELL_WRITE, ICON, MUSIC_BUTTONS, SVC_CMD, Cmd, Reassembler,
-                       build_packets, music_info_payload)
+                       CHR_SHELL_WRITE, ICON, MUSIC_BUTTONS, SVC_CMD, SYNC_DATA_CODES, Cmd,
+                       Reassembler, build_packets, music_info_payload)
 
 log = logging.getLogger("watch")
 EventCb = Callable[[dict], Awaitable[None]]
+PacketCb = Callable[[Cmd | None, int, int, bytes], None]
 
 
 def sha256(*parts: bytes) -> bytes:
@@ -47,6 +48,7 @@ class Watch:
         self._shell_q: asyncio.Queue[str] = asyncio.Queue()
         self._shell_lock = asyncio.Lock()
         self._write_response = True
+        self.on_packet: PacketCb | None = None   # health-sync data packets (see sync.Syncer)
 
     # ---------- helpers ----------
     async def _emit(self, kind: str, **data) -> None:
@@ -170,6 +172,14 @@ class Watch:
     async def _handle(self, cmd: Cmd | None, p: bytes, codes: tuple[int, int]) -> None:
         log.debug("rx %s %s", cmd.name if cmd else f"{codes[0]:04x}/{codes[1]:04x}", p.hex())
 
+        if codes in SYNC_DATA_CODES:
+            if self.on_packet:
+                try:
+                    self.on_packet(cmd, codes[0], codes[1], p)
+                except Exception:
+                    log.exception("on_packet failed for %04x/%04x", *codes)
+            return   # hundreds per sync: not broadcast as "raw" events
+
         if cmd == Cmd.AUTH_PAIR_REPLY:
             rand2, signed2 = p[:16], p[16:48]
             if sha256(rand2, self._app_secret) != signed2:
@@ -225,6 +235,9 @@ class Watch:
                 await self._emit("sync", stage="receiving")
             elif p[0] == 0x02:
                 await self._emit("sync", stage="done")
+
+        elif cmd == Cmd.ACTIVITY_FETCH_ACK_2 and len(p) >= 4:
+            await self._emit("sync_since", ts=int.from_bytes(p[:4], "little"))
 
         elif cmd == Cmd.MUSIC_BUTTON and len(p) >= 2:
             btn = MUSIC_BUTTONS.get(struct.unpack("<H", p[:2])[0])

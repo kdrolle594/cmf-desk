@@ -3,17 +3,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
+from datetime import date as Date
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import time
 
-from . import config, media, notifications, nowplaying, weather
+from . import config, insights, media, notifications, nowplaying, pcactivity, weather
+from .healthdb import HealthDB
+from .sync import Syncer
 from .watch import Watch
 
 log = logging.getLogger("server")
@@ -24,12 +29,14 @@ event_log: list[dict] = []
 async def broadcast(event: dict) -> None:
     event_log.append(event)
     del event_log[:-100]
+    syncer.handle_event(event)
     if event["type"] == "music_button" and config.load()["media_control"]:
         _spawn(handle_music_button(event["button"]))
     if event["type"] == "state" and event.get("state") == "connected":
         if last_snapshot:
             _spawn(push_music(last_snapshot))
         weather_wake.set()
+        sync_wake.set()
     if event["type"] == "find_phone":
         media.ring(event["active"])
     for ws in list(clients):
@@ -40,6 +47,11 @@ async def broadcast(event: dict) -> None:
 
 
 watch = Watch(broadcast)
+DB_PATH = Path(os.getenv("CMFDESK_DB") or config.DIR / "health.db")
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+db = HealthDB(DB_PATH)
+syncer = Syncer(watch, db)
+sync_wake = asyncio.Event()
 last_snapshot: nowplaying.Snapshot | None = None
 
 
@@ -125,9 +137,24 @@ async def auto_reconnect() -> None:
         await asyncio.sleep(15)
 
 
+async def _announce_sync(res: dict) -> None:
+    """Tell the UI after each sync so the "Synced <time>" header refreshes."""
+    await broadcast({"type": "health_synced", "status": res["status"],
+                     "last_sync": db.last_sync()})
+
+syncer.on_done = _announce_sync
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    tasks = [asyncio.create_task(auto_reconnect()),
+    if not db.has_syncs():
+        try:
+            syncer.import_logs(config.DIR / "raw-sync")
+        except Exception:
+            log.exception("importing raw-sync logs failed")
+    tasks = [asyncio.create_task(syncer.scheduler(sync_wake, every=1800, settle=2)),
+             asyncio.create_task(auto_reconnect()),
+             asyncio.create_task(pcactivity.run(db)),
              asyncio.create_task(notifications.run(forward_notification)),
              asyncio.create_task(nowplaying.run(push_music, wake=music_wake)),
              asyncio.create_task(weather.run(refresh_weather, weather_wake))]
@@ -138,8 +165,26 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="CMF Desk", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:8765", "http://127.0.0.1:8765"],
-                   allow_methods=["*"], allow_headers=["*"])
+ORIGINS = ["http://localhost:8765", "http://127.0.0.1:8765"]
+app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["*"], allow_headers=["*"])
+LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+
+
+def _local_request(host: str | None, origin: str | None, safe_method: bool) -> bool:
+    """Health data is served now: refuse other Host names (DNS rebinding) and cross-site
+    writes / WebSockets (any web page could otherwise POST to 127.0.0.1)."""
+    name = (host or "").rsplit(":", 1)[0] if not (host or "").startswith("[") else ""
+    if name not in LOCAL_HOSTS:
+        return False
+    return safe_method or origin is None or origin in ORIGINS
+
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    if not _local_request(request.headers.get("host"), request.headers.get("origin"),
+                          request.method in ("GET", "HEAD", "OPTIONS")):
+        return JSONResponse({"detail": "Forbidden"}, status_code=403)
+    return await call_next(request)
 
 
 class ConnectReq(BaseModel):
@@ -161,6 +206,7 @@ class Settings(BaseModel):
 async def status():
     cfg = config.load()
     return {"state": watch.state, "info": watch.info, "address": cfg.get("last_address"),
+            "last_sync": db.last_sync(),
             "settings": {k: cfg[k] for k in ("forward_notifications", "media_control", "blocked_apps")}}
 
 
@@ -224,30 +270,61 @@ async def notify(req: NotifyReq):
     return {"ok": True}
 
 
-@app.post("/api/sync")  # SPIKE: health-data probe
-async def sync():
-    _need_conn()
-    await watch.fetch_activity()
-    return {"ok": True}
-
-
-@app.get("/api/probe/shell")  # SPIKE: read-only factory shell
-async def probe_shell(cmd: str):
-    _need_conn()
+def _bad(fn, *args):
+    """Run a HealthDB/insights query, turning bad dates/ranges into a plain 400."""
     try:
-        return {"reply": await watch.shell_query(cmd)}
+        return fn(*args)
     except ValueError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, f"Bad request: {e}")
 
 
-@app.get("/api/probe/gsensor")  # SPIKE: how fast can we poll the accelerometer?
-async def probe_gsensor(seconds: float = 10):
+def _today() -> str:
+    return Date.today().isoformat()
+
+
+@app.get("/api/health/days")
+async def health_days():
+    return db.days()
+
+
+@app.get("/api/health/nights")
+async def health_nights():
+    return db.nights()
+
+
+@app.get("/api/health/day")
+async def health_day(date: str | None = None):
+    return _bad(db.day, date)
+
+
+@app.get("/api/health/compare")
+async def health_compare(date: str | None = None,
+                         with_: str | None = Query(None, alias="with")):
+    return _bad(db.compare, date, with_)
+
+
+@app.get("/api/health/sleep")
+async def health_sleep(date: str | None = None):
+    return _bad(db.night, date)
+
+
+@app.get("/api/health/trends")
+async def health_trends(range: str | None = None):
+    return _bad(db.trends, range, _today())
+
+
+@app.get("/api/health/insights")
+async def health_insights(range: str | None = None):
+    return _bad(insights.insights, db, range, _today())
+
+
+@app.post("/api/health/sync")
+async def health_sync():
     _need_conn()
-    loop = asyncio.get_running_loop(); t0 = loop.time(); out = []
-    while loop.time() - t0 < min(seconds, 30):
-        r = await watch.shell_query("GETGSENSOR", timeout=1.0)
-        out.append([round(loop.time() - t0, 3), r])
-    return {"count": len(out), "seconds": round(loop.time() - t0, 2), "samples": out}
+    res = await syncer.run()
+    if res["status"] == "busy":
+        raise HTTPException(409, "A sync is already running")
+    return res
 
 
 class CityReq(BaseModel):
@@ -287,6 +364,9 @@ async def settings(s: Settings):
 
 @app.websocket("/ws")
 async def ws(sock: WebSocket):
+    if not _local_request(sock.headers.get("host"), sock.headers.get("origin"), False):
+        await sock.close(code=1008)
+        return
     await sock.accept()
     clients.add(sock)
     await sock.send_json({"type": "state", "state": watch.state})

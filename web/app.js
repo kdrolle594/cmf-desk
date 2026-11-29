@@ -1,5 +1,8 @@
 const API = location.origin.startsWith("http://localhost") || location.origin.startsWith("http://127.0.0.1")
   ? "" : "http://localhost:8765";
+import * as health from "./health.js";
+import { clock } from "./charts.js";
+
 const $ = (s) => document.querySelector(s);
 
 async function api(path, body) {
@@ -10,9 +13,15 @@ async function api(path, body) {
   return r.json();
 }
 
-function log(text) {
+// Text only: messages can contain device names and watch data, so never parse them as HTML.
+function log(text, cls) {
   const li = document.createElement("li");
-  li.innerHTML = `<b>${new Date().toLocaleTimeString()}</b> ${text}`;
+  const b = document.createElement("b");
+  b.textContent = new Date().toLocaleTimeString();
+  const span = document.createElement("span");
+  span.textContent = text;
+  if (cls) span.className = cls;
+  li.append(b, " ", span);
   $("#log").prepend(li);
   while ($("#log").children.length > 60) $("#log").lastChild.remove();
 }
@@ -38,14 +47,46 @@ function handle(e) {
     case "state": setState(e.state); log(`state → ${e.state}`); break;
     case "battery": setInfo({ battery: e.level, charging: e.charging }); break;
     case "info": setInfo(e); break;
-    case "error": log(`<span style="color:var(--red)">${e.message}</span>`); break;
+    case "error": log(e.message, "err"); break;
     case "music_button": log(`watch media: ${e.button}`); break;
     case "find_phone": log(e.active ? "watch is looking for this PC 🔊" : "find stopped"); break;
     case "forwarded": log(`→ watch: ${e.app}`); break;
     case "weather": showWeather(e); log("weather → watch"); break;
     case "raw": log(`raw ${e.cmd || e.codes.join("/")} ${e.payload.slice(0, 40)}`); break;
+    case "sync": if (e.stage === "receiving") setSynced(null, true); break;
+    case "health_synced":
+      setSynced(e.last_sync);
+      log(`health sync: ${e.status}`);
+      health.refresh(currentTab());
+      break;
   }
 }
+
+// ---- header: "Synced 7:07 pm" ----
+let lastSync = null;
+function setSynced(ts, busy = false) {
+  if (ts !== null && ts !== undefined) lastSync = ts;
+  const el = $("#synced");
+  if (busy) { el.textContent = "Syncing…"; return; }
+  if (!lastSync) { el.textContent = "Not synced yet"; return; }
+  const d = new Date(lastSync * 1000), today = new Date().toDateString() === d.toDateString();
+  el.textContent = "Synced " + (today ? "" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + ", ") + clock(lastSync);
+  el.title = d.toLocaleString();
+}
+
+// ---- tabs (location.hash) ----
+const TABS = ["today", "sleep", "trends", "watch"];
+function currentTab() {
+  const t = location.hash.slice(1);
+  return TABS.includes(t) ? t : "today";
+}
+function showTab() {
+  const t = currentTab();
+  document.querySelectorAll("[data-page]").forEach((p) => (p.hidden = p.dataset.page !== t));
+  document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === t));
+  health.refresh(t);
+}
+window.addEventListener("hashchange", showTab);
 
 function connectWS() {
   const ws = new WebSocket((API || location.origin).replace("http", "ws") + "/ws");
@@ -56,7 +97,7 @@ function connectWS() {
 
 async function refresh() {
   const s = await api("/api/status");
-  setState(s.state); setInfo(s.info);
+  setState(s.state); setInfo(s.info); setSynced(s.last_sync);
   $("#addr").textContent = s.address || "-";
   $("#fwdNotif").checked = s.settings.forward_notifications;
   $("#mediaCtl").checked = s.settings.media_control;
@@ -84,16 +125,24 @@ $("#scanBtn").onclick = async () => {
   btn.disabled = true; btn.textContent = "SCANNING…";
   try {
     const list = await api("/api/scan");
-    $("#devices").innerHTML = list.length ? "" : "<li>No watch found. Is phone Bluetooth off?</li>";
+    $("#devices").replaceChildren();
+    if (!list.length) {
+      const li = document.createElement("li");
+      li.textContent = "No watch found. Is phone Bluetooth off?";
+      $("#devices").append(li);
+    }
     for (const d of list) {
       const li = document.createElement("li");
-      li.innerHTML = `<div>${d.name || "Unknown"}<small>${d.address} · ${d.rssi} dBm</small></div>`;
+      const div = document.createElement("div"), small = document.createElement("small");
+      small.textContent = `${d.address} · ${d.rssi} dBm`;
+      div.append(d.name || "Unknown", small);
+      li.append(div);
       const b = document.createElement("button");
       b.textContent = "CONNECT";
       b.onclick = async () => {
         b.disabled = true;
         try { await api("/api/connect", { address: d.address }); $("#addr").textContent = d.address; }
-        catch (err) { log(`<span style="color:var(--red)">${err.message}</span>`); b.disabled = false; }
+        catch (err) { log(err.message, "err"); b.disabled = false; }
       };
       li.append(b); $("#devices").append(li);
     }
@@ -119,4 +168,6 @@ const saveSettings = () => api("/api/settings", {
 $("#blocked").onchange = saveSettings;
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+health.init(api);
+showTab();
 connectWS();

@@ -85,6 +85,13 @@ class Cmd(Enum):
 
 PLAINTEXT_CMDS = {Cmd.AUTH_PAIR_REQUEST, Cmd.AUTH_PAIR_REPLY}
 
+# Health-sync data packets: persisted raw (and parsed where known). Includes two codes
+# whose meaning is still unknown (0155/0001 maybe goals, ffff/a0c1) so they can be re-parsed later.
+SYNC_DATA_CODES = frozenset(c.value for c in (
+    Cmd.ACTIVITY_DATA, Cmd.HEART_RATE_MANUAL_AUTO, Cmd.HEART_RATE_RESTING, Cmd.HEART_RATE_WORKOUT,
+    Cmd.SPO2, Cmd.STRESS, Cmd.SLEEP_DATA, Cmd.WORKOUT_GPS, Cmd.WORKOUT_SUMMARY,
+    Cmd.WORKOUT_SUMMARY_V3)) | {(0x0155, 0x0001), (0xFFFF, 0xA0C1)}
+
 # Notification icon codes (subset)
 ICON = {"sms": 0, "whatsapp": 8, "telegram": 12, "messenger": 13, "facebook": 17,
         "instagram": 18, "discord": 21, "gmail": 27, "outlook": 29, "unknown": 255}

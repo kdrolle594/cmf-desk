@@ -14,10 +14,81 @@
 <body>
 <header>
   <h1>CMF<span class="red">.</span>DESK</h1>
-  <div id="state" class="pill">OFFLINE</div>
+  <nav class="tabs" aria-label="Sections">
+    <a href="#today" data-tab="today">Today</a>
+    <a href="#sleep" data-tab="sleep">Sleep</a>
+    <a href="#trends" data-tab="trends">Trends</a>
+    <a href="#watch" data-tab="watch">Watch</a>
+  </nav>
+  <div class="status">
+    <span id="synced" class="synced"></span>
+    <div id="state" class="pill">OFFLINE</div>
+  </div>
 </header>
 
-<main>
+<section class="page" data-page="today" hidden>
+  <p class="empty" id="todayEmpty">No data for today yet. It appears after the watch syncs.</p>
+  <div id="todayBody" hidden>
+    <div class="card">
+      <div class="top">
+        <div><div class="big" id="steps">0</div><div class="sub" id="stepsSub"></div></div>
+        <div class="chipcol">
+          <div class="chips" id="cmpChips">
+            <button class="chip" data-v="yesterday">Yesterday</button>
+            <button class="chip" data-v="average">Average</button>
+            <button class="chip" data-v="pick"><span id="cmpPickLabel">Pick a day…</span></button>
+            <input type="date" id="cmpDate" class="hiddenpick" aria-label="Compare with a day">
+          </div>
+          <div class="chips" id="viewChips">
+            <button class="chip" data-v="hourly">Hourly</button>
+            <button class="chip" data-v="running">Running total</button>
+          </div>
+        </div>
+      </div>
+      <div class="scrollx"><svg id="stepsChart"></svg></div>
+      <div class="legend"><span><i class="sw" style="background:var(--fg)"></i>Today</span><span><i class="sw" style="background:var(--cmp)"></i><span id="cmpLegend">Yesterday</span></span></div>
+    </div>
+    <div class="tiles">
+      <div class="card tile"><div class="label">DISTANCE</div><div class="tnum"><span id="tKm">-</span><small> km</small></div></div>
+      <div class="card tile"><div class="label">CALORIES</div><div class="tnum"><span id="tKcal">-</span><small> kcal</small></div></div>
+      <div class="card tile"><div class="label">RESTING HR</div><div class="tnum"><span id="tRhr">-</span><small> bpm</small></div></div>
+      <div class="card tile"><div class="label">SPO2</div><div class="tnum"><span id="tSpo2">-</span><small> %</small></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="page" data-page="sleep" hidden>
+  <div class="card">
+    <div class="top">
+      <div><div class="big" id="sleepDur">-</div><div class="sub" id="sleepSub"></div></div>
+      <div class="chips" id="nightChips">
+        <button class="chip" data-v="last">Last night</button>
+        <button class="chip" data-v="pick"><span id="nightPickLabel">Pick a night…</span></button>
+        <input type="date" id="nightDate" class="hiddenpick" aria-label="Pick a night">
+      </div>
+    </div>
+    <p class="empty" id="sleepEmpty" hidden>No sleep recorded for this night.</p>
+    <div class="sleepgrid" id="sleepBody" hidden>
+      <div class="scrollx"><svg id="hypno"></svg></div>
+      <div class="totals" id="stageBars"></div>
+    </div>
+    <div class="naps" id="naps" hidden></div>
+  </div>
+</section>
+
+<section class="page" data-page="trends" hidden>
+  <div class="filters chips" id="rangeChips"><span class="lbl">Show</span>
+    <button class="chip" data-v="4w">4 weeks</button>
+    <button class="chip" data-v="3m">3 months</button>
+    <button class="chip" data-v="1y">1 year</button>
+    <button class="chip" data-v="all">All</button>
+  </div>
+  <div id="insights" class="insights"></div>
+  <div id="trendGrid" class="grid2"></div>
+  <div class="legend"><span><i class="sw" style="background:#4a4a4a"></i>Daily</span><span><i class="sw" style="background:var(--fg)"></i>Weekly average</span></div>
+</section>
+
+<main class="page" data-page="watch" hidden>
   <section class="card hero">
     <div class="battery">
       <div class="dotnum" id="batt">--</div>
@@ -74,6 +145,6 @@
   <p>Start the Python app: <code>python run.py</code></p>
 </div>
 
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>
