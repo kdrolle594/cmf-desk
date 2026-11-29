@@ -110,6 +110,10 @@ on the watch should approve it, so work doesn't stall until the user walks back.
   is seen.
 
 ## Decided by the user
+- The PC prompt must stay visible while the watch request waits (2026-11-29). If the check in
+  "Open item" shows Claude Code hides the prompt while the hook runs, stop and bring that back to
+  the user before building further.
+- Design approved 2026-11-29.
 - Approach A; requests go to the watch whenever the toggle is on (no "only when away" rule);
   touching the keyboard or mouse cancels the watch request.
 
