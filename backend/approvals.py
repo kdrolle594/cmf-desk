@@ -1,0 +1,98 @@
+"""Approve Claude Code permission prompts with one Find phone press on the watch.
+
+One request waits at a time. A press (Find phone start) while it waits allows it; touching the
+PC, the watch dropping, the hook going away or the window running out ends it with no decision,
+so Claude Code's normal prompt answers it.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from typing import Awaitable, Callable
+
+log = logging.getLogger("approvals")
+TITLE = "Claude Code"
+ASK = "Find phone = allow. "
+DONE = "Allowed: "
+
+
+def notice_body(prefix: str, summary: str, limit: int = 128) -> str:
+    """prefix + summary within `limit` UTF-8 bytes; only the summary is shortened (ending in …)."""
+    summary = re.sub(r"\s+", " ", summary).strip()
+    body = prefix + summary
+    if len(body.encode("utf-8")) <= limit:
+        return body
+    while summary and len((prefix + summary + "…").encode("utf-8")) > limit:
+        summary = summary[:-1]
+    return prefix + summary + "…"
+
+
+class Approvals:
+    def __init__(self, notify: Callable[[str, str], Awaitable[None]], enabled: Callable[[], bool],
+                 connected: Callable[[], bool], last_input: Callable[[], float],
+                 window: float = 60.0, grace: float = 1.0, poll: float = 0.5,
+                 clock: Callable[[], float] = time.time):
+        self._notify, self._enabled, self._connected = notify, enabled, connected
+        self._last_input, self._clock = last_input, clock
+        self.window, self.grace, self.poll = window, grace, poll
+        self._pressed: asyncio.Event | None = None
+
+    @property
+    def pending(self) -> bool:
+        return self._pressed is not None
+
+    def on_find_phone(self, active: bool) -> bool:
+        """True when a waiting request took this event (the caller must not ring)."""
+        if self._pressed is None:
+            return False
+        if active:
+            self._pressed.set()
+        return True
+
+    async def request(self, tool: str, summary: str,
+                      gone: Callable[[], Awaitable[bool]] | None = None) -> dict:
+        if not self._enabled():
+            return self._result(tool, "off", 0)
+        if not self._connected():
+            return self._result(tool, "offline", 0)
+        if self._pressed is not None:
+            return self._result(tool, "busy", 0)
+        pressed = self._pressed = asyncio.Event()
+        start = self._clock()
+        try:
+            try:
+                await self._notify(TITLE, notice_body(ASK, summary))
+            except Exception as e:
+                log.warning("approval notice failed: %s", e)
+                return self._result(tool, "offline", 0)
+            sent_at = self._clock()
+            reason = "timeout"
+            while self._clock() - sent_at < self.window:
+                try:
+                    await asyncio.wait_for(pressed.wait(), self.poll)
+                except asyncio.TimeoutError:
+                    pass
+                if pressed.is_set():
+                    reason = "allowed"
+                    break
+                if self._last_input() > sent_at + self.grace:
+                    reason = "touched"
+                    break
+                if not self._connected() or (gone is not None and await gone()):
+                    reason = "ended"
+                    break
+        finally:
+            self._pressed = None
+        if reason == "allowed":
+            try:
+                await self._notify(TITLE, notice_body(DONE, summary))
+            except Exception as e:
+                log.warning("approval confirmation failed: %s", e)
+        return self._result(tool, reason, self._clock() - start)
+
+    @staticmethod
+    def _result(tool: str, reason: str, waited: float) -> dict:
+        log.info("approval %s: %s after %.1fs", tool, reason, waited)
+        return {"decision": "allow" if reason == "allowed" else "none", "reason": reason}

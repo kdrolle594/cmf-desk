@@ -1,0 +1,177 @@
+import asyncio
+import time
+
+from backend.approvals import Approvals, notice_body
+
+
+class Fake:
+    """Controls the Approvals callbacks from a test."""
+
+    def __init__(self):
+        self.sent: list[tuple[str, str]] = []
+        self.sent_at: float | None = None
+        self.enabled = True
+        self.connected = True
+        self.input_ts = 0.0          # last keyboard/mouse input (unix seconds)
+
+    async def notify(self, title, body):
+        self.sent.append((title, body))
+        if self.sent_at is None:
+            self.sent_at = time.time()
+
+    def make(self, **kw):
+        return Approvals(notify=self.notify, enabled=lambda: self.enabled,
+                         connected=lambda: self.connected, last_input=lambda: self.input_ts,
+                         window=kw.get("window", 0.3), grace=kw.get("grace", 0.05), poll=0.01)
+
+
+async def _after(delay, fn):
+    await asyncio.sleep(delay)
+    return fn()
+
+
+def test_off():
+    f = Fake()
+    f.enabled = False
+    assert asyncio.run(f.make().request("Bash", "ls")) == {"decision": "none", "reason": "off"}
+    assert f.sent == []
+
+
+def test_offline():
+    f = Fake()
+    f.connected = False
+    assert asyncio.run(f.make().request("Bash", "ls"))["reason"] == "offline"
+    assert f.sent == []
+
+
+def test_press_allows():
+    f = Fake()
+    a = f.make()
+
+    async def go():
+        press = asyncio.create_task(_after(0.05, lambda: a.on_find_phone(True)))
+        res = await a.request("Bash", "git push")
+        return res, await press
+
+    res, taken = asyncio.run(go())
+    assert taken is True
+    assert res == {"decision": "allow", "reason": "allowed"}
+    assert f.sent == [("Claude Code", "Find phone = allow. git push"),
+                      ("Claude Code", "Allowed: git push")]
+
+
+def test_stop_never_allows():
+    f = Fake()
+    a = f.make()
+
+    async def go():
+        t1 = asyncio.create_task(_after(0.05, lambda: a.on_find_phone(False)))
+        t2 = asyncio.create_task(_after(0.08, lambda: a.on_find_phone(False)))
+        res = await a.request("Bash", "ls")
+        await t1, await t2
+        return res
+
+    assert asyncio.run(go())["reason"] == "timeout"
+    assert len(f.sent) == 1
+
+
+def test_touch_cancels():
+    f = Fake()
+    a = f.make()
+
+    async def go():
+        async def touch():
+            await asyncio.sleep(0.1)
+            f.input_ts = time.time()          # after send + grace (0.05)
+        t = asyncio.create_task(touch())
+        res = await a.request("Bash", "ls")
+        await t
+        return res
+
+    assert asyncio.run(go())["reason"] == "touched"
+
+
+def test_input_within_grace_ignored():
+    f = Fake()
+    a = f.make(grace=0.2)
+
+    async def go():
+        async def touch():
+            await asyncio.sleep(0.02)
+            f.input_ts = f.sent_at + 0.01      # inside the grace
+        t = asyncio.create_task(touch())
+        res = await a.request("Bash", "ls")
+        await t
+        return res
+
+    assert asyncio.run(go())["reason"] == "timeout"
+
+
+def test_busy():
+    f = Fake()
+    a = f.make()
+
+    async def go():
+        first = asyncio.create_task(a.request("Bash", "one"))
+        await asyncio.sleep(0.03)
+        assert a.pending
+        second = await a.request("Bash", "two")
+        a.on_find_phone(True)
+        return second, await first
+
+    second, first = asyncio.run(go())
+    assert second == {"decision": "none", "reason": "busy"}
+    assert first["decision"] == "allow"
+
+
+def test_client_gone_ends_and_frees():
+    f = Fake()
+    a = f.make()
+    gone = {"v": False}
+
+    async def is_gone():
+        return gone["v"]
+
+    async def go():
+        async def leave():
+            await asyncio.sleep(0.05)
+            gone["v"] = True
+        t = asyncio.create_task(leave())
+        res = await a.request("Bash", "ls", gone=is_gone)
+        await t
+        return res, a.pending, await a.request("Bash", "again")
+
+    res, pending, nxt = asyncio.run(go())
+    assert res["reason"] == "ended"
+    assert pending is False
+    assert nxt["reason"] == "timeout"
+
+
+def test_disconnect_ends():
+    f = Fake()
+    a = f.make()
+
+    async def go():
+        async def drop():
+            await asyncio.sleep(0.05)
+            f.connected = False
+        t = asyncio.create_task(drop())
+        res = await a.request("Bash", "ls")
+        await t
+        return res
+
+    assert asyncio.run(go())["reason"] == "ended"
+
+
+def test_press_when_idle_not_taken():
+    assert Fake().make().on_find_phone(True) is False
+
+
+def test_notice_body():
+    assert notice_body("Find phone = allow. ", "a  b\n c") == "Find phone = allow. a b c"
+    body = notice_body("Find phone = allow. ", "é" * 300)
+    raw = body.encode("utf-8")
+    assert len(raw) <= 128
+    assert body.startswith("Find phone = allow. ")
+    assert body.endswith("…")
+    assert raw.decode("utf-8") == body
