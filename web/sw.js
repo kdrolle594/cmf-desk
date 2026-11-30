@@ -1,5 +1,5 @@
 // Caches the UI shell so the PWA opens instantly. API calls always go to the network.
-const CACHE = "cmfdesk-v4";
+const CACHE = "cmfdesk-v5";
 const SHELL = ["/", "/index.html", "/style.css", "/app.js", "/charts.js", "/health.js", "/manifest.json",
   "/icon.svg"];
 

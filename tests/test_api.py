@@ -94,3 +94,49 @@ def test_cross_origin_ws_rejected(c):
 
 def test_nights(c):
     assert c.get("/api/health/nights").json() == []
+
+
+def test_approvals_offline(c):
+    r = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls"})
+    assert r.status_code == 200
+    assert r.json()["decision"] == "none" and r.json()["reason"] in ("off", "offline")
+
+
+def test_approvals_cross_origin_rejected(c):
+    r = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls"},
+               headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403
+
+
+def test_status_has_watch_approvals(c):
+    assert "watch_approvals" in c.get("/api/status").json()["settings"]
+
+
+def test_find_phone_rings_only_when_idle(monkeypatch):
+    import asyncio
+    rings, taken = [], iter([True, False])
+    monkeypatch.setattr(server.media, "ring", lambda active: rings.append(active))
+    monkeypatch.setattr(server.approvals, "on_find_phone", lambda active: next(taken))
+    asyncio.run(server.broadcast({"type": "find_phone", "active": True}))
+    assert rings == []
+    asyncio.run(server.broadcast({"type": "find_phone", "active": True}))
+    assert rings == [True]
+
+
+def test_allow_is_signed(c, monkeypatch, tmp_path):
+    import claude_hook
+
+    async def allow(tool, summary, gone=None):
+        return {"decision": "allow", "reason": "allowed"}
+    monkeypatch.setattr(server.approvals, "request", allow)
+    monkeypatch.setattr(server, "KEY_FILE", tmp_path / "approval.key")
+    body = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls", "nonce": "n1"}).json()
+    key = (tmp_path / "approval.key").read_bytes()
+    assert body["decision"] == "allow"
+    assert body["proof"] == claude_hook.expected_proof(key, "n1")
+
+
+def test_none_is_not_signed(c, monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "KEY_FILE", tmp_path / "approval.key")
+    body = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls", "nonce": "n1"}).json()
+    assert body["decision"] == "none" and "proof" not in body

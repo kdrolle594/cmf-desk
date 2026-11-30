@@ -101,6 +101,7 @@ async function refresh() {
   $("#addr").textContent = s.address || "-";
   $("#fwdNotif").checked = s.settings.forward_notifications;
   $("#mediaCtl").checked = s.settings.media_control;
+  $("#watchApprove").checked = s.settings.watch_approvals;
   $("#blocked").value = s.settings.blocked_apps.join(", ");
   showWeather(await api("/api/weather"));
 }
@@ -162,9 +163,10 @@ $("#testBtn").onclick = () => api("/api/notify", { title: "CMF Desk", body: "Hel
 const saveSettings = () => api("/api/settings", {
   forward_notifications: $("#fwdNotif").checked,
   media_control: $("#mediaCtl").checked,
+  watch_approvals: $("#watchApprove").checked,
   blocked_apps: $("#blocked").value.split(",").map((s) => s.trim()).filter(Boolean),
 });
-["#fwdNotif", "#mediaCtl"].forEach((s) => ($(s).onchange = saveSettings));
+["#fwdNotif", "#mediaCtl", "#watchApprove"].forEach((s) => ($(s).onchange = saveSettings));
 $("#blocked").onchange = saveSettings;
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");

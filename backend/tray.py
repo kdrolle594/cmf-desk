@@ -1,5 +1,5 @@
 """System-tray host: runs the server in a thread, offers Open / Sync now / Start with Windows /
-Quit, and shows the "not synced lately" Windows notification."""
+Approve from watch / Quit, and shows the "not synced lately" Windows notification."""
 from __future__ import annotations
 
 import json
@@ -13,6 +13,8 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Callable
+
+from . import config
 
 try:
     import winreg
@@ -50,6 +52,16 @@ def is_running(port: int = PORT) -> bool:
 
 
 # ---- autostart -----------------------------------------------------------------
+def approvals_enabled() -> bool:
+    return bool(config.load()["watch_approvals"])
+
+
+def set_approvals(on: bool) -> None:
+    cfg = config.load()
+    cfg["watch_approvals"] = on
+    config.save(cfg)
+
+
 def autostart_command() -> str:
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     return f'"{pythonw}" "{REPO / "run.py"}" --tray --no-browser'
@@ -153,6 +165,12 @@ def main(no_browser: bool = False) -> None:
         except Exception as e:
             icon.notify(f"Couldn't change Start with Windows: {e}", "CMF Desk")
 
+    def toggle_approvals(icon, _item):
+        try:
+            set_approvals(not approvals_enabled())
+        except Exception as e:
+            icon.notify(f"Couldn't change Approve from watch: {e}", "CMF Desk")
+
     def quit_(icon, _item):
         stop.set()
         server.should_exit = True
@@ -164,6 +182,8 @@ def main(no_browser: bool = False) -> None:
         pystray.MenuItem("Sync now", sync_now),
         pystray.MenuItem("Start with Windows", toggle_autostart,
                          checked=lambda _item: autostart_enabled()),
+        pystray.MenuItem("Approve from watch", toggle_approvals,
+                         checked=lambda _item: approvals_enabled()),
         pystray.MenuItem("Quit", quit_)))
 
     def background():
