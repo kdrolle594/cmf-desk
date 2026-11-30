@@ -18,7 +18,8 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
 - Health: steps, heart rate, SpO2, stress and sleep synced from the watch every 30 minutes
   and on connect, stored only on this PC (`%APPDATA%\CMFDesk\health.db`), shown in the
   Today, Sleep and Trends tabs with local insights
-- Tray icon with Open / Sync now / Start with Windows / Quit, and a reminder if the watch
+- Approve Claude Code permission prompts from the watch with one Find phone press
+- Tray icon with Open / Sync now / Start with Windows / Approve from watch / Quit, and a reminder if the watch
   hasn't synced in 2 days
 
 ## Setup
@@ -51,6 +52,43 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
 6. Install as an app: in Edge or Chrome, click the install icon in the address bar.
 7. Allow notification access: Settings → Privacy & security → Notifications → let apps access notifications.
 
+## Approve Claude Code prompts from the watch
+When Claude Code on this PC asks for permission, the watch buzzes with a notification titled
+**Claude Code**: `Find phone = allow. <what Claude wants to do>` (for example the command, or
+`Edit app.py`, or `Fetch example.com`). Long text is shortened to fit the watch.
+- Press **Find phone** on the watch to allow it. The watch then shows `Allowed: …`.
+- The normal prompt stays on the PC the whole time. Answering it there, or just touching the
+  keyboard or mouse, ends the watch request.
+- If nobody presses within 60 s, the PC prompt handles it. The watch never denies anything.
+- Only one request waits at a time; a second prompt meanwhile goes to the PC only. Questions
+  (`AskUserQuestion`) and plan approvals (`ExitPlanMode`) never go to the watch.
+- While a request waits, Find phone doesn't beep the laptop; otherwise it beeps as usual.
+- Turn it off with **Approve Claude Code prompts from the watch** in the Watch tab settings, or
+  **Approve from watch** in the tray menu.
+
+To set it up, add this hook to `~/.claude/settings.json` (merge it with any hooks you already
+have; adjust the paths to where CMF Desk lives):
+```json
+{
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "D:/Freeze Downloads/cmf-desk/cmf-desk/.venv/Scripts/python.exe",
+            "args": ["D:/Freeze Downloads/cmf-desk/cmf-desk/claude_hook.py"],
+            "timeout": 90
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+If CMF Desk isn't running or the watch isn't connected, the hook returns at once and the
+normal prompt works as before.
+
 ## Pairing notes
 - First pairing asks the watch for its secret over the "shell" channel (`AT GETSECRET`). This is the same flow Gadgetbridge uses.
 - If pairing fails, the watch is probably still bonded to Nothing X. Unpair it in Nothing X (or factory reset the watch), then try again.
@@ -69,6 +107,7 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
 | `backend/healthparse.py`, `healthdb.py`, `sync.py` | Health packet parsers, SQLite store, sync engine |
 | `backend/insights.py` | Local insight rules for the Trends tab |
 | `backend/tray.py`, `pcactivity.py` | Tray icon, Start with Windows, last-PC-use time per night |
+| `backend/approvals.py`, `claude_hook.py` | Watch approvals for Claude Code prompts, and the hook script |
 | `web/` | The PWA: UI, manifest and service worker |
 | `scan.py` | Standalone BLE scanner/debug tool |
 | `tests/` | Tests with a simulated watch: `pip install -r requirements-dev.txt`, then `python -m pytest tests` |

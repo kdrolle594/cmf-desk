@@ -194,3 +194,15 @@ def test_sync_now_409_messages(monkeypatch, detail, expect):
 
     monkeypatch.setattr(tray.urllib.request, "urlopen", boom)
     assert tray._post_sync() == expect
+
+
+def test_approvals_toggle(tmp_path, monkeypatch):
+    from backend import config
+    monkeypatch.setattr(config, "DIR", tmp_path)
+    monkeypatch.setattr(config, "FILE", tmp_path / "config.json")
+    media = config.load()["media_control"]
+    assert tray.approvals_enabled() is True
+    tray.set_approvals(False)
+    assert tray.approvals_enabled() is False
+    assert config.load()["watch_approvals"] is False
+    assert config.load()["media_control"] == media
