@@ -55,7 +55,19 @@ def expected_proof(key: bytes, nonce: str) -> str:
     return hmac.new(key, f"allow:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def too_open(mode: int) -> bool:
+    """POSIX: group or others have any access (same rule as backend.approvals)."""
+    return bool(mode & 0o077)
+
+
+def _exposed(path: Path) -> bool:
+    # On Windows CMF Desk sets an owner-only ACL when it makes the key.
+    return os.name != "nt" and too_open(path.stat().st_mode)
+
+
 def _read_key() -> bytes:
+    if _exposed(KEY_FILE):
+        raise PermissionError("approval.key is readable by other users")
     return KEY_FILE.read_bytes()
 
 

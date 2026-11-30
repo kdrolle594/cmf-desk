@@ -1,5 +1,9 @@
 import asyncio
+import os
+import sys
 import time
+
+import pytest
 
 from backend.approvals import Approvals, notice_body
 
@@ -225,3 +229,39 @@ def test_press_before_notice_shown_does_not_allow():
     res, taken = asyncio.run(go())
     assert taken is True                      # still doesn't beep the laptop
     assert res["reason"] == "timeout"
+
+
+def test_too_open_modes():
+    from backend.approvals import too_open
+    assert too_open(0o600) is False
+    assert too_open(0o644) is True
+    assert too_open(0o640) is True
+    assert too_open(0o602) is True
+
+
+def test_new_key_is_restricted_before_written(tmp_path, monkeypatch):
+    from backend import approvals
+    seen = []
+    monkeypatch.setattr(approvals, "_restrict", lambda p: seen.append(p.read_bytes()))
+    approvals.load_key(tmp_path / "approval.key")
+    assert seen == [b""]                      # locked down while still empty
+
+
+def test_exposed_key_is_replaced(tmp_path, monkeypatch):
+    from backend import approvals
+    path = tmp_path / "approval.key"
+    old = approvals.load_key(path)
+    monkeypatch.setattr(approvals, "_exposed", lambda p: True)
+    assert approvals.load_key(path) != old    # a key others could read may have leaked
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACL")
+def test_windows_key_acl_owner_only(tmp_path):
+    import subprocess
+    from backend.approvals import load_key
+    path = tmp_path / "approval.key"
+    load_key(path)
+    acl = subprocess.run(["icacls", str(path)], capture_output=True, text=True).stdout
+    entries = [l for l in acl.splitlines() if ":(" in l]
+    assert len(entries) == 1, acl
+    assert os.environ["USERNAME"].lower() in entries[0].lower() and "(I)" not in entries[0]

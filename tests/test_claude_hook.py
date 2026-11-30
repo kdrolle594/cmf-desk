@@ -135,3 +135,22 @@ def test_post_targets_local_server(monkeypatch):
     assert claude_hook._post({"tool": "Bash", "summary": "ls"}) == {"decision": "none"}
     assert seen == {"url": "http://127.0.0.1:8765/api/approvals", "timeout": 80,
                     "data": {"tool": "Bash", "summary": "ls"}}
+
+
+def test_hook_too_open_matches_server():
+    from backend.approvals import too_open
+    for mode in (0o600, 0o400, 0o640, 0o644, 0o666, 0o604):
+        assert claude_hook.too_open(mode) == too_open(mode)
+
+
+def test_exposed_key_is_not_trusted(tmp_path, monkeypatch):
+    path = tmp_path / "approval.key"
+    path.write_bytes(KEY)
+    monkeypatch.setattr(claude_hook, "KEY_FILE", path)
+    monkeypatch.setattr(claude_hook, "_exposed", lambda p: True)
+    out = io.StringIO()
+    assert main(_event(), out, _signed()) == 0
+    assert out.getvalue() == ""
+    monkeypatch.setattr(claude_hook, "_exposed", lambda p: False)
+    assert main(_event(), out, _signed()) == 0
+    assert out.getvalue() == json.dumps(ALLOW)

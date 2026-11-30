@@ -10,8 +10,10 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import os
 import re
 import secrets
+import subprocess
 import time
 import unicodedata
 from pathlib import Path
@@ -23,17 +25,46 @@ ASK = "Find phone = allow. "
 DONE = "Allowed: "
 
 
+def too_open(mode: int) -> bool:
+    """POSIX: group or others have any access (a key must be owner-only)."""
+    return bool(mode & 0o077)
+
+
+def _exposed(path: Path) -> bool:
+    """Whether other users could read the key. On Windows the owner-only ACL is set when the
+    key is made (_restrict), so only POSIX modes are checked here."""
+    return os.name != "nt" and too_open(path.stat().st_mode)
+
+
+def _restrict(path: Path) -> None:
+    """Make `path` readable and writable by the current user only."""
+    if os.name == "nt":
+        user = os.environ["USERDOMAIN"] + "\\" + os.environ["USERNAME"]
+        # drop inherited entries; grant only this user
+        subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
+                       check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        os.chmod(path, 0o600)
+
+
 def load_key(path: Path) -> bytes:
-    """The secret that proves to the hook an allow really came from CMF Desk (made once)."""
+    """The secret that proves to the hook an allow really came from CMF Desk (made once).
+
+    A key others could read may have leaked, so it is replaced.
+    """
     try:
         key = path.read_bytes()
-        if len(key) == 32:
+        if len(key) == 32 and not _exposed(path):
             return key
     except FileNotFoundError:
         pass
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    _restrict(path)                      # lock it down while still empty, then write
     key = secrets.token_bytes(32)
-    path.write_bytes(key)
+    with open(path, "wb") as f:
+        f.write(key)
     return key
 
 
