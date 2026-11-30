@@ -180,3 +180,19 @@ def test_notice_body():
 def test_notice_body_drops_control_and_bidi():
     # U+202E flips text direction; \x1b and \x00 are control characters
     assert notice_body("P ", "rm\u202e x\x1b[31m\x00y") == "P rm x [31m y"
+
+
+def test_key_created_once_and_reused(tmp_path):
+    from backend.approvals import load_key
+    path = tmp_path / "sub" / "approval.key"
+    k = load_key(path)
+    assert len(k) == 32 and path.exists()
+    assert load_key(path) == k
+
+
+def test_sign_matches_hook():
+    import claude_hook
+    from backend.approvals import sign
+    key = b"k" * 32
+    assert sign(key, "abc") == claude_hook.expected_proof(key, "abc")
+    assert sign(key, "abc") != sign(key, "abd")

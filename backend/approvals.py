@@ -7,16 +7,39 @@ so Claude Code's normal prompt answers it.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import logging
 import re
+import secrets
 import time
 import unicodedata
+from pathlib import Path
 from typing import Awaitable, Callable
 
 log = logging.getLogger("approvals")
 TITLE = "Claude Code"
 ASK = "Find phone = allow. "
 DONE = "Allowed: "
+
+
+def load_key(path: Path) -> bytes:
+    """The secret that proves to the hook an allow really came from CMF Desk (made once)."""
+    try:
+        key = path.read_bytes()
+        if len(key) == 32:
+            return key
+    except FileNotFoundError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_bytes(32)
+    path.write_bytes(key)
+    return key
+
+
+def sign(key: bytes, nonce: str) -> str:
+    """Proof for an allow of the request carrying `nonce` (checked by claude_hook.py)."""
+    return hmac.new(key, f"allow:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def notice_body(prefix: str, summary: str, limit: int = 128) -> str:

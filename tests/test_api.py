@@ -121,3 +121,22 @@ def test_find_phone_rings_only_when_idle(monkeypatch):
     assert rings == []
     asyncio.run(server.broadcast({"type": "find_phone", "active": True}))
     assert rings == [True]
+
+
+def test_allow_is_signed(c, monkeypatch, tmp_path):
+    import claude_hook
+
+    async def allow(tool, summary, gone=None):
+        return {"decision": "allow", "reason": "allowed"}
+    monkeypatch.setattr(server.approvals, "request", allow)
+    monkeypatch.setattr(server, "KEY_FILE", tmp_path / "approval.key")
+    body = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls", "nonce": "n1"}).json()
+    key = (tmp_path / "approval.key").read_bytes()
+    assert body["decision"] == "allow"
+    assert body["proof"] == claude_hook.expected_proof(key, "n1")
+
+
+def test_none_is_not_signed(c, monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "KEY_FILE", tmp_path / "approval.key")
+    body = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls", "nonce": "n1"}).json()
+    assert body["decision"] == "none" and "proof" not in body

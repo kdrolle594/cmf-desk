@@ -1,20 +1,27 @@
 """Claude Code PermissionRequest hook: lets one Find phone press on the watch approve a prompt.
 
 Registered in ~/.claude/settings.json (exec form, stdlib only). It posts a short summary to the
-local CMF Desk server and waits. Only an explicit "allow" prints a decision; anything else
+local CMF Desk server and waits. Only an "allow" signed by CMF Desk prints a decision; anything else
 (no answer, CMF Desk not running, an error) exits 0 silently, so the normal prompt handles it.
 It never denies.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
+import secrets
 import sys
 import urllib.request
+from pathlib import Path
 from typing import Callable, TextIO
 from urllib.parse import urlparse
 
 URL = "http://127.0.0.1:8765/api/approvals"
 TIMEOUT = 80
+# CMF Desk signs each allow with this key, so nothing else listening on the port can approve.
+KEY_FILE = Path(os.getenv("APPDATA", Path.home())) / "CMFDesk" / "approval.key"
 SKIP = {"AskUserQuestion", "ExitPlanMode"}    # questions, not approve/deny prompts
 ALLOW = {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
                                 "decision": {"behavior": "allow"}}}
@@ -44,6 +51,14 @@ def summarize(event: dict) -> str | None:
     return " ".join(text.split()) or None
 
 
+def expected_proof(key: bytes, nonce: str) -> str:
+    return hmac.new(key, f"allow:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _read_key() -> bytes:
+    return KEY_FILE.read_bytes()
+
+
 def _post(body: dict) -> dict:
     req = urllib.request.Request(URL, data=json.dumps(body).encode("utf-8"), method="POST",
                                  headers={"Content-Type": "application/json"})
@@ -51,14 +66,17 @@ def _post(body: dict) -> dict:
         return json.loads(resp.read())
 
 
-def main(stdin: TextIO, stdout: TextIO, post: Callable[[dict], dict] = _post) -> int:
+def main(stdin: TextIO, stdout: TextIO, post: Callable[[dict], dict] = _post,
+         key: Callable[[], bytes] = _read_key) -> int:
     try:
         event = json.loads(stdin.read())
         summary = summarize(event)
         if summary is None:
             return 0
-        answer = post({"tool": event.get("tool_name") or "", "summary": summary})
-        if isinstance(answer, dict) and answer.get("decision") == "allow":
+        nonce = secrets.token_hex(16)
+        answer = post({"tool": event.get("tool_name") or "", "summary": summary, "nonce": nonce})
+        if (isinstance(answer, dict) and answer.get("decision") == "allow"
+                and hmac.compare_digest(str(answer.get("proof", "")), expected_proof(key(), nonce))):
             stdout.write(json.dumps(ALLOW))
             stdout.flush()
     except Exception:

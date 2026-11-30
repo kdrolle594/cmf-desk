@@ -87,7 +87,8 @@ have; adjust the paths to where CMF Desk lives):
 }
 ```
 If CMF Desk isn't running or the watch isn't connected, the hook returns at once and the
-normal prompt works as before.
+normal prompt works as before. CMF Desk signs each allow with a secret it keeps in
+`%APPDATA%\CMFDeskpproval.key`, so no other program listening on the port can approve.
 
 ## Pairing notes
 - First pairing asks the watch for its secret over the "shell" channel (`AT GETSECRET`). This is the same flow Gadgetbridge uses.

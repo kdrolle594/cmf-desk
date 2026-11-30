@@ -5,7 +5,9 @@ from urllib.error import URLError
 import pytest
 
 import claude_hook
-from claude_hook import ALLOW, main, summarize
+from claude_hook import ALLOW, expected_proof, main, summarize
+
+KEY = b"s" * 32
 
 
 @pytest.mark.parametrize("tool, tool_input, expected", [
@@ -29,16 +31,55 @@ def _event(tool="Bash", tool_input=None):
                                    "tool_input": tool_input or {"command": "git push"}}))
 
 
+def _signed(posted=None, key=KEY):
+    def post(body):
+        if posted is not None:
+            posted.append(body)
+        return {"decision": "allow", "proof": expected_proof(key, body["nonce"])}
+    return post
+
+
 def test_allow_prints_decision():
     posted, out = [], io.StringIO()
-
-    def post(body):
-        posted.append(body)
-        return {"decision": "allow"}
-
-    assert main(_event(), out, post) == 0
+    assert main(_event(), out, _signed(posted), key=lambda: KEY) == 0
     assert out.getvalue() == json.dumps(ALLOW)
-    assert posted == [{"tool": "Bash", "summary": "git push"}]
+    assert len(posted) == 1
+    assert {k: posted[0][k] for k in ("tool", "summary")} == {"tool": "Bash", "summary": "git push"}
+    assert len(posted[0]["nonce"]) >= 32
+
+
+def test_fresh_nonce_each_time():
+    posted = []
+    main(_event(), io.StringIO(), _signed(posted), key=lambda: KEY)
+    main(_event(), io.StringIO(), _signed(posted), key=lambda: KEY)
+    assert posted[0]["nonce"] != posted[1]["nonce"]
+
+
+def test_unsigned_allow_is_silent():
+    out = io.StringIO()
+    assert main(_event(), out, lambda b: {"decision": "allow"}, key=lambda: KEY) == 0
+    assert out.getvalue() == ""
+
+
+def test_wrong_key_allow_is_silent():
+    out = io.StringIO()
+    assert main(_event(), out, _signed(key=b"x" * 32), key=lambda: KEY) == 0
+    assert out.getvalue() == ""
+
+
+def test_replayed_proof_is_silent():
+    out = io.StringIO()
+    old = expected_proof(KEY, "old-nonce")
+    assert main(_event(), out, lambda b: {"decision": "allow", "proof": old}, key=lambda: KEY) == 0
+    assert out.getvalue() == ""
+
+
+def test_missing_key_file_is_silent():
+    def no_key():
+        raise FileNotFoundError("approval.key")
+    out = io.StringIO()
+    assert main(_event(), out, _signed(), key=no_key) == 0
+    assert out.getvalue() == ""
 
 
 def test_none_is_silent():

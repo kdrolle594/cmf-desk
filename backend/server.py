@@ -17,7 +17,7 @@ from pydantic import BaseModel
 import time
 
 from . import config, insights, media, notifications, nowplaying, pcactivity, weather
-from .approvals import Approvals
+from .approvals import Approvals, load_key, sign
 from .healthdb import HealthDB
 from .sync import Syncer
 from .watch import Watch
@@ -57,6 +57,7 @@ def _last_input() -> float:
         return 0.0
 
 
+KEY_FILE = config.DIR / "approval.key"    # shared with claude_hook.py
 approvals = Approvals(notify=watch.notify, enabled=lambda: config.load()["watch_approvals"],
                       connected=lambda: watch.state == "connected", last_input=_last_input)
 DB_PATH = Path(os.getenv("CMFDESK_DB") or config.DIR / "health.db")
@@ -218,6 +219,7 @@ class Settings(BaseModel):
 class ApprovalReq(BaseModel):
     tool: str
     summary: str = ""
+    nonce: str = ""
 
 
 @app.get("/api/status")
@@ -376,7 +378,10 @@ async def get_weather():
 @app.post("/api/approvals")
 async def approval(req: ApprovalReq, request: Request):
     """Claude Code's PermissionRequest hook waits here for a Find phone press."""
-    return await approvals.request(req.tool, req.summary, gone=request.is_disconnected)
+    result = await approvals.request(req.tool, req.summary, gone=request.is_disconnected)
+    if result["decision"] == "allow" and req.nonce:
+        result["proof"] = sign(load_key(KEY_FILE), req.nonce)   # the hook ignores unsigned allows
+    return result
 
 
 @app.post("/api/settings")
