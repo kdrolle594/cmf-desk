@@ -7,7 +7,8 @@ DIR = Path(os.getenv("APPDATA", Path.home())) / "CMFDesk"
 FILE = DIR / "config.json"
 
 DEFAULTS = {"devices": {}, "last_address": None, "forward_notifications": True,
-            "media_control": True, "blocked_apps": [], "weather_city": None}
+            "media_control": True, "blocked_apps": [], "weather_city": None,
+            "watch_approvals": True}
 
 
 def load() -> dict:

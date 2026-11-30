@@ -17,6 +17,7 @@ from pydantic import BaseModel
 import time
 
 from . import config, insights, media, notifications, nowplaying, pcactivity, weather
+from .approvals import Approvals
 from .healthdb import HealthDB
 from .sync import Syncer
 from .watch import Watch
@@ -37,8 +38,8 @@ async def broadcast(event: dict) -> None:
             _spawn(push_music(last_snapshot))
         weather_wake.set()
         sync_wake.set()
-    if event["type"] == "find_phone":
-        media.ring(event["active"])
+    if event["type"] == "find_phone" and not approvals.on_find_phone(event["active"]):
+        media.ring(event["active"])        # a press taken by a waiting approval doesn't beep
     for ws in list(clients):
         try:
             await ws.send_json(event)
@@ -47,6 +48,17 @@ async def broadcast(event: dict) -> None:
 
 
 watch = Watch(broadcast)
+
+
+def _last_input() -> float:
+    try:
+        return pcactivity.last_input_ts()
+    except Exception:              # not Windows, or the call failed: count as no input
+        return 0.0
+
+
+approvals = Approvals(notify=watch.notify, enabled=lambda: config.load()["watch_approvals"],
+                      connected=lambda: watch.state == "connected", last_input=_last_input)
 DB_PATH = Path(os.getenv("CMFDESK_DB") or config.DIR / "health.db")
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 db = HealthDB(DB_PATH)
@@ -200,6 +212,12 @@ class Settings(BaseModel):
     forward_notifications: bool | None = None
     media_control: bool | None = None
     blocked_apps: list[str] | None = None
+    watch_approvals: bool | None = None
+
+
+class ApprovalReq(BaseModel):
+    tool: str
+    summary: str = ""
 
 
 @app.get("/api/status")
@@ -207,7 +225,8 @@ async def status():
     cfg = config.load()
     return {"state": watch.state, "info": watch.info, "address": cfg.get("last_address"),
             "last_sync": db.last_sync(),
-            "settings": {k: cfg[k] for k in ("forward_notifications", "media_control", "blocked_apps")}}
+            "settings": {k: cfg[k] for k in ("forward_notifications", "media_control", "blocked_apps",
+                                                  "watch_approvals")}}
 
 
 @app.get("/api/scan")
@@ -352,6 +371,12 @@ async def set_city(req: CityReq):
 @app.get("/api/weather")
 async def get_weather():
     return {"city": config.load().get("weather_city"), **weather_state}
+
+
+@app.post("/api/approvals")
+async def approval(req: ApprovalReq, request: Request):
+    """Claude Code's PermissionRequest hook waits here for a Find phone press."""
+    return await approvals.request(req.tool, req.summary, gone=request.is_disconnected)
 
 
 @app.post("/api/settings")
