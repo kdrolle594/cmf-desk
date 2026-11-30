@@ -64,16 +64,22 @@ class Approvals:
         self._last_input, self._clock = last_input, clock
         self.window, self.grace, self.poll = window, grace, poll
         self._pressed: asyncio.Event | None = None
+        self._armed_at = float("inf")     # presses count only from here (sent + grace)
 
     @property
     def pending(self) -> bool:
         return self._pressed is not None
 
     def on_find_phone(self, active: bool) -> bool:
-        """True when a waiting request took this event (the caller must not ring)."""
-        if self._pressed is None:
+        """True when a waiting request took this press (the caller must not ring).
+
+        Stops always pass through, so a laptop already beeping can still be silenced. A press
+        arriving before sent + grace was made before the watch showed the request: it's taken
+        (no beep) but doesn't allow.
+        """
+        if self._pressed is None or not active:
             return False
-        if active:
+        if self._clock() >= self._armed_at:
             self._pressed.set()
         return True
 
@@ -94,6 +100,7 @@ class Approvals:
                 log.warning("approval notice failed: %s", e)
                 return self._result(tool, "offline", 0)
             sent_at = self._clock()
+            self._armed_at = sent_at + self.grace
             reason = "timeout"
             while self._clock() - sent_at < self.window:
                 try:
@@ -111,6 +118,7 @@ class Approvals:
                     break
         finally:
             self._pressed = None
+            self._armed_at = float("inf")
         if reason == "allowed":
             try:
                 await self._notify(TITLE, notice_body(DONE, summary))

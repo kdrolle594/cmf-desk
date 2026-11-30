@@ -49,7 +49,7 @@ def test_press_allows():
     a = f.make()
 
     async def go():
-        press = asyncio.create_task(_after(0.05, lambda: a.on_find_phone(True)))
+        press = asyncio.create_task(_after(0.1, lambda: a.on_find_phone(True)))
         res = await a.request("Bash", "git push")
         return res, await press
 
@@ -113,7 +113,7 @@ def test_busy():
 
     async def go():
         first = asyncio.create_task(a.request("Bash", "one"))
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0.08)
         assert a.pending
         second = await a.request("Bash", "two")
         a.on_find_phone(True)
@@ -196,3 +196,32 @@ def test_sign_matches_hook():
     key = b"k" * 32
     assert sign(key, "abc") == claude_hook.expected_proof(key, "abc")
     assert sign(key, "abc") != sign(key, "abd")
+
+
+def test_stop_while_waiting_passes_through():
+    # a stop must still reach the caller, so a laptop already beeping can be silenced
+    f = Fake()
+    a = f.make()
+
+    async def go():
+        stop = asyncio.create_task(_after(0.05, lambda: a.on_find_phone(False)))
+        res = await a.request("Bash", "ls")
+        return res, await stop
+
+    res, taken = asyncio.run(go())
+    assert taken is False and res["reason"] == "timeout"
+
+
+def test_press_before_notice_shown_does_not_allow():
+    # a press arriving within the grace after sending was made before the watch showed it
+    f = Fake()
+    a = f.make(grace=0.2)
+
+    async def go():
+        early = asyncio.create_task(_after(0.02, lambda: a.on_find_phone(True)))
+        res = await a.request("Bash", "ls")
+        return res, await early
+
+    res, taken = asyncio.run(go())
+    assert taken is True                      # still doesn't beep the laptop
+    assert res["reason"] == "timeout"
