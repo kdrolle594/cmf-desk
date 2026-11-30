@@ -175,3 +175,8 @@ def test_notice_body():
     assert body.startswith("Find phone = allow. ")
     assert body.endswith("…")
     assert raw.decode("utf-8") == body
+
+
+def test_notice_body_drops_control_and_bidi():
+    # U+202E flips text direction; \x1b and \x00 are control characters
+    assert notice_body("P ", "rm\u202e x\x1b[31m\x00y") == "P rm x [31m y"

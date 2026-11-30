@@ -10,6 +10,7 @@ import asyncio
 import logging
 import re
 import time
+import unicodedata
 from typing import Awaitable, Callable
 
 log = logging.getLogger("approvals")
@@ -20,6 +21,8 @@ DONE = "Allowed: "
 
 def notice_body(prefix: str, summary: str, limit: int = 128) -> str:
     """prefix + summary within `limit` UTF-8 bytes; only the summary is shortened (ending in …)."""
+    # control and format (bidi, zero-width) characters could hide or reorder what's shown
+    summary = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf") else ch for ch in summary)
     summary = re.sub(r"\s+", " ", summary).strip()
     body = prefix + summary
     if len(body.encode("utf-8")) <= limit:
