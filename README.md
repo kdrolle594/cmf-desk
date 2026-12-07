@@ -76,8 +76,8 @@ have; adjust the paths to where CMF Desk lives):
         "hooks": [
           {
             "type": "command",
-            "command": "D:/Freeze Downloads/cmf-desk/cmf-desk/.venv/Scripts/python.exe",
-            "args": ["D:/Freeze Downloads/cmf-desk/cmf-desk/claude_hook.py"],
+            "command": "C:/path/to/cmf-desk/.venv/Scripts/python.exe",
+            "args": ["C:/path/to/cmf-desk/claude_hook.py"],
             "timeout": 90
           }
         ]
