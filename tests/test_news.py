@@ -1,0 +1,243 @@
+import asyncio
+
+from backend.news import NewsService
+from backend.newsfeeds import Item
+from backend.protocol import NEWS_STATUS, Cmd
+
+
+def pod(n: int) -> Item:
+    return Item(id=f"p{n}", source="NPR", kind="podcast", title=f"Pod {n}",
+                url=f"https://x/{n}.mp3", published=1000.0 - n, duration=300)
+
+
+def vid(n: int) -> Item:
+    return Item(id=f"v{n}", source="CNN", kind="youtube", title=f"Vid {n}",
+                url=f"vid{n}", published=1000.0 - n, duration=60, is_short=True)
+
+
+class FakePodcast:
+    def __init__(self, log):
+        self.log = log
+        self.on_ended = None
+        self.pos = 12.0
+        self.dur = 300.0
+
+    async def play(self, url):
+        self.log.append(("podcast.play", url))
+
+    async def pause(self):
+        self.log.append(("podcast.pause",))
+
+    async def resume(self):
+        self.log.append(("podcast.resume",))
+
+    async def stop(self):
+        self.log.append(("podcast.stop",))
+
+    def position(self):
+        return self.pos
+
+    def duration(self):
+        return self.dur
+
+
+class Rig:
+    """A NewsService wired to fakes that record everything in one ordered log."""
+
+    def __init__(self, queue=()):
+        self.log: list[tuple] = []
+        self.t = 100.0
+        self.volume = 5
+        self.changes: list[dict] = []
+        self.watch_up = True
+        self.podcast = FakePodcast(self.log)
+        self.svc = NewsService(send=self.send, podcast=self.podcast, page_send=self.page_send,
+                               volume_get=self.volume_get, volume_set=self.volume_set,
+                               pause_others=self.pause_others, clock=lambda: self.t,
+                               sleep=self.sleep)
+        self.svc.queue = list(queue)
+        self.svc.on_change = self.on_change
+
+    async def send(self, cmd, p):
+        if not self.watch_up:
+            raise ConnectionError("watch gone")
+        self.log.append(("send", cmd, p))
+
+    async def page_send(self, msg):
+        self.log.append(("page", msg))
+
+    async def volume_get(self):
+        return self.volume
+
+    async def volume_set(self, v):
+        self.volume = v
+        self.log.append(("volume_set", v))
+
+    async def pause_others(self):
+        self.log.append(("pause_others",))
+
+    async def sleep(self, s):
+        self.log.append(("sleep", s))
+
+    async def on_change(self, st):
+        self.changes.append(st)
+
+    def sent(self):
+        return [(e[1], e[2]) for e in self.log if e[0] == "send"]
+
+    def states(self):
+        return [p[1] for c, p in self.sent() if c == Cmd.NEWS_STATE]
+
+    def clear(self):
+        self.log.clear()
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_request_replies_headset_state_volume_in_order():
+    r = Rig([pod(1)])
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert [e[0] if e[0] != "send" else e[1] for e in r.log] == [
+        Cmd.NEWS_HEADSET, "sleep", Cmd.NEWS_STATE, "sleep", Cmd.NEWS_VOLUME]
+    assert [e[1] for e in r.log if e[0] == "sleep"] == [0.05, 0.02]
+    assert r.log[0][2] == bytes([1, 1])
+    assert r.log[2][2] == bytes([1, NEWS_STATUS["idle"], 0, 0, 0, 0, 0, 0])
+    assert r.log[4][2] == bytes([1, 4, 5, 15, 0])
+
+
+def test_ack_after_push_is_not_a_request():
+    r = Rig([pod(1)])
+    r.t = 0.0
+    run(r.svc.play())                      # pushes 90D5 at t=0
+    r.clear()
+    r.t = 0.5
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert r.sent() == []
+    r.t = 1.6
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert [c for c, _ in r.sent()] == [Cmd.NEWS_HEADSET, Cmd.NEWS_STATE, Cmd.NEWS_VOLUME]
+
+
+def test_watch_play_sends_state_before_acting():
+    r = Rig([pod(1), pod(2)])
+    run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))
+    assert r.log[0][0] == "send" and r.log[0][1] == Cmd.NEWS_STATE
+    assert r.log[0][2][1] == NEWS_STATUS["playing"]
+    names = [e[0] for e in r.log]
+    assert names.index("pause_others") < names.index("podcast.play")
+    assert ("podcast.play", "https://x/1.mp3") in r.log
+    assert r.svc.status == "playing" and r.svc.current == pod(1)
+    assert r.changes[-1]["status"] == "playing"
+
+    r.clear()
+    run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 0])))   # pause
+    assert r.log[0][0] == "send" and r.log[0][2][1] == NEWS_STATUS["pause"]
+    assert ("podcast.pause",) in r.log
+    r.clear()
+    run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))   # resume, not restart
+    assert r.log[0][2][1] == NEWS_STATUS["playing"]
+    assert [e[0] for e in r.log[1:]] == ["pause_others", "podcast.resume"]
+
+
+def test_play_with_nothing_playable_stays_idle():
+    for queue in ([], [vid(1), vid(2)]):
+        r = Rig(queue)
+        run(r.svc.play())
+        assert r.svc.status == "idle" and r.svc.current is None
+        assert r.states() == [NEWS_STATUS["idle"]]
+        assert not any(e[0] in ("podcast.play", "page", "pause_others") for e in r.log)
+
+
+def test_video_item_goes_to_page_when_allowed():
+    r = Rig([vid(1), pod(1)])
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    run(r.svc.play())
+    assert ("page", {"type": "news_cmd", "action": "load", "video_id": "vid1"}) in r.log
+    assert r.svc.status == "preparing"
+    assert r.states() == [NEWS_STATUS["preparing"]]
+    r.clear()
+    run(r.svc.on_page({"type": "news_video", "state": "playing", "position": 3.0,
+                       "duration": 61.0}))
+    assert r.svc.status == "playing"
+    assert r.sent() == [(Cmd.NEWS_STATE, bytes([1, NEWS_STATUS["playing"], 0, 61, 0, 3, 0, 0]))]
+    st = r.svc.state()
+    assert st["position"] == 3.0 and st["duration"] == 61.0 and st["current"]["id"] == "v1"
+    r.clear()
+    run(r.svc.pause())
+    assert r.log[0] == ("page", {"type": "news_cmd", "action": "pause"})
+    assert r.states() == [NEWS_STATUS["pause"]]
+
+
+def test_item_end_marks_played_and_advances():
+    async def go(r):
+        await r.svc.play()
+        r.podcast.on_ended()               # backend reports the end from the event loop
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    r = Rig([pod(1), pod(2)])
+    run(go(r))
+    assert "p1" in r.svc.played
+    assert r.svc.current == pod(2) and r.svc.status == "playing"
+    assert ("podcast.play", "https://x/2.mp3") in r.log
+    assert r.states()[-1] == NEWS_STATUS["playing"]
+    assert r.sent()[-1][1][2] == 0          # track index within the unplayed queue
+
+    # a video ending in the page advances too
+    r = Rig([vid(1), pod(1)])
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    run(r.svc.play())
+    run(r.svc.on_page({"type": "news_video", "state": "ended", "position": 60.0,
+                       "duration": 60.0}))
+    assert "v1" in r.svc.played and r.svc.current == pod(1)
+    assert r.svc.queue == [vid(1), pod(1)]   # queue is not mutated
+
+    # nothing left: idle
+    r.clear()
+    run(r.svc.next())
+    assert r.svc.status == "idle" and r.svc.current is None
+    assert r.states()[-1] == NEWS_STATUS["idle"]
+
+
+def test_page_gone_while_playing_video_pauses():
+    r = Rig([vid(1)])
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    run(r.svc.play())
+    run(r.svc.on_page({"type": "news_video", "state": "playing", "position": 1.0,
+                       "duration": 60.0}))
+    r.clear()
+    run(r.svc.on_page_gone())
+    assert r.svc.status == "pause" and r.svc.can_play_video is False
+    assert r.states() == [NEWS_STATUS["pause"]]
+    assert r.changes[-1]["can_play_video"] is False
+
+
+def test_volume_control_sets_and_reports():
+    r = Rig()
+    run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 3, 9])))
+    assert r.log == [("volume_set", 9), ("send", Cmd.NEWS_VOLUME, bytes([1, 4, 9, 15, 0]))]
+
+
+def test_tick_pushes_only_while_playing():
+    r = Rig([pod(1)])
+    run(r.svc.tick())
+    assert r.sent() == []
+    run(r.svc.play())
+    r.clear()
+    r.podcast.pos = 42.0
+    run(r.svc.tick())
+    assert r.sent() == [(Cmd.NEWS_STATE, bytes([1, NEWS_STATUS["playing"], 0, 44, 1, 42, 0, 0]))]
+    run(r.svc.pause())
+    r.clear()
+    run(r.svc.tick())
+    assert r.sent() == []
+
+
+def test_watch_send_failure_does_not_break_player():
+    r = Rig([pod(1)])
+    r.watch_up = False
+    run(r.svc.play())
+    assert r.svc.status == "playing"
+    assert ("podcast.play", "https://x/1.mp3") in r.log
