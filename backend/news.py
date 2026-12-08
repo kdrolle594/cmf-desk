@@ -62,7 +62,7 @@ class NewsService:
         self._video_pos = 0.0
         self._video_dur: float | None = None
         self._last_state_at: float | None = None
-        self._ended_task: asyncio.Task | None = None
+        self._end_tasks: set[asyncio.Task] = set()
         podcast.on_ended = self._podcast_ended
 
     # ---- watch -------------------------------------------------------------
@@ -132,11 +132,22 @@ class NewsService:
             self.status = target
             await self._push_state()
         await self._pause_others()
-        if self._started:
-            await self._resume_current()
-        else:
-            self._started = True
-            await self._start_current()
+        item = self.current
+        try:
+            if self._started:
+                await self._resume_current()
+            else:
+                await self._start_current()
+                self._started = True
+        except Exception as e:
+            # a broken item: mark it played so it is not retried forever, and go idle
+            log.warning("news: cannot play %s: %s", item.id, e)
+            self.played.add(item.id)
+            self._drop_current()
+            self.status = "idle"
+            await self._push_state()
+            await self._changed()
+            return
         if not from_watch:
             self.status = target
             await self._push_state()
@@ -208,11 +219,17 @@ class NewsService:
     # ---- item end ----------------------------------------------------------
 
     def _podcast_ended(self) -> None:
-        self._ended_task = asyncio.get_running_loop().create_task(self._item_ended("podcast"))
+        task = asyncio.get_running_loop().create_task(self._item_ended(self.current))
+        self._end_tasks.add(task)
+        task.add_done_callback(self._end_tasks.discard)
 
-    async def _item_ended(self, kind: str) -> None:
-        if self.current is not None and self.current.kind == kind:
-            await self.next()
+    async def _item_ended(self, item: Item | None) -> None:
+        """Advance only if the item that ended is still current (ignores stale end signals)."""
+        try:
+            if item is not None and self.current is item:
+                await self.next()
+        except Exception:
+            log.exception("news: advancing after %s ended failed", item.id)
 
     # ---- page --------------------------------------------------------------
 
@@ -228,7 +245,7 @@ class NewsService:
             self._video_dur = float(msg.get("duration") or 0) or None
             state = msg.get("state")
             if state == "ended":
-                await self._item_ended("youtube")
+                await self._item_ended(self.current)
                 return
             new = {"playing": "playing", "paused": "pause"}.get(state)
             if new is not None and new != self.status:
@@ -238,10 +255,11 @@ class NewsService:
 
     async def on_page_gone(self) -> None:
         self.can_play_video = False
-        if (self.current is not None and self.current.kind == "youtube"
-                and self.status in ACTIVE):
-            self.status = "pause"
-            await self._push_state()
+        if self.current is not None and self.current.kind == "youtube":
+            self._started = False   # the next page has nothing loaded: play must load again
+            if self.status in ACTIVE:
+                self.status = "pause"
+                await self._push_state()
         await self._changed()
 
     # ---- state -------------------------------------------------------------

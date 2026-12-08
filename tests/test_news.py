@@ -21,8 +21,12 @@ class FakePodcast:
         self.on_ended = None
         self.pos = 12.0
         self.dur = 300.0
+        self.fail_play = False
+        self.end_on_stop = False
 
     async def play(self, url):
+        if self.fail_play:
+            raise OSError("cannot open stream")
         self.log.append(("podcast.play", url))
 
     async def pause(self):
@@ -33,6 +37,8 @@ class FakePodcast:
 
     async def stop(self):
         self.log.append(("podcast.stop",))
+        if self.end_on_stop:          # some players report "ended" when stopped
+            self.on_ended()
 
     def position(self):
         return self.pos
@@ -241,3 +247,43 @@ def test_watch_send_failure_does_not_break_player():
     run(r.svc.play())
     assert r.svc.status == "playing"
     assert ("podcast.play", "https://x/1.mp3") in r.log
+
+
+def test_play_after_page_reload_loads_the_video_again():
+    r = Rig([vid(1)])
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    run(r.svc.play())
+    run(r.svc.on_page({"type": "news_video", "state": "playing", "position": 5.0,
+                       "duration": 60.0}))
+    run(r.svc.on_page_gone())
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    r.clear()
+    run(r.svc.play())
+    assert ("page", {"type": "news_cmd", "action": "load", "video_id": "vid1"}) in r.log
+    assert ("page", {"type": "news_cmd", "action": "play"}) not in r.log
+    assert r.svc.status == "preparing"
+    assert r.states() == [NEWS_STATUS["preparing"]]
+
+
+def test_stale_end_after_next_does_not_skip():
+    async def go(r):
+        await r.svc.play()
+        r.podcast.end_on_stop = True
+        await r.svc.next()                 # stopping p1 fires a stale "ended"
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    r = Rig([pod(1), pod(2), pod(3)])
+    run(go(r))
+    assert r.svc.current == pod(2) and r.svc.status == "playing"
+    assert r.svc.played == {"p1"}
+
+
+def test_start_failure_does_not_leave_playing():
+    r = Rig([pod(1)])
+    r.podcast.fail_play = True
+    run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))   # must not raise
+    assert r.svc.status == "idle" and r.svc.current is None
+    assert "p1" in r.svc.played
+    assert r.states()[-1] == NEWS_STATUS["idle"]
+    assert r.changes[-1]["status"] == "idle"
