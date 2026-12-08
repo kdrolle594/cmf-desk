@@ -68,6 +68,12 @@ class Cmd(Enum):
     MUSIC_BUTTON = (0xFFFF, 0xA05D)
     MUSIC_INFO_ACK = (0xFFFF, 0xA05C)
     MUSIC_INFO_SET = (0xFFFF, 0x905C)
+    NEWS_REQUEST = (0xFFFF, 0xA0D5)
+    NEWS_CONTROL = (0xFFFF, 0xA0D6)
+    NEWS_HEADSET_ACK = (0xFFFF, 0xA0D7)
+    NEWS_STATE = (0xFFFF, 0x90D5)
+    NEWS_VOLUME = (0xFFFF, 0x90D6)
+    NEWS_HEADSET = (0xFFFF, 0x90D7)
     SERIAL_NUMBER_GET = (0x00DE, 0x0002)
     SERIAL_NUMBER_RET = (0x00DE, 0x0001)
     SLEEP_DATA = (0x0058, 0x0001)
@@ -99,6 +105,10 @@ ICON = {"sms": 0, "whatsapp": 8, "telegram": 12, "messenger": 13, "facebook": 17
 # Music button codes from the watch
 MUSIC_BUTTONS = {0x0001: "pause", 0x0101: "play", 0x0102: "next",
                  0x0002: "previous", 0x0003: "volume_down", 0x0103: "volume_up"}
+
+# Essential News playback status codes (NEWS_STATE byte 1)
+NEWS_STATUS = {"idle": 0, "loaded": 1, "preparing": 2, "playing": 3, "pause": 4,
+               "ending": 5, "preparingPause": 6, "end": 7}
 
 
 def crc32_le(data: bytes) -> bytes:
@@ -212,3 +222,35 @@ def music_info_payload(playing: bool | None, volume: int = 0, volume_max: int = 
     state: 0x02 playing, 0x01 paused, 0x00 nothing playing."""
     state = 0x00 if playing is None else (0x02 if playing else 0x01)
     return bytes([state, volume & 0xFF, volume_max & 0xFF]) + _fixed(track, 64) + _fixed(artist, 64)
+
+
+def _clamp(v: int, hi: int) -> int:
+    return max(0, min(int(v), hi))
+
+
+def news_state_payload(status: int, index: int, total_s: int, pos_s: int) -> bytes:
+    """NEWS_STATE body: 01, status, track index, total seconds u16 LE, position seconds u16 LE, 00."""
+    return (bytes([1, _clamp(status, 255), _clamp(index, 255)])
+            + struct.pack("<HH", _clamp(total_s, 0xFFFF), _clamp(pos_s, 0xFFFF)) + b"\x00")
+
+
+def news_volume_payload(volume: int, volume_max: int) -> bytes:
+    """NEWS_VOLUME body: 01, 04, volume, max volume, 00."""
+    return bytes([1, 4, _clamp(volume, 255), _clamp(volume_max, 255), 0])
+
+
+def news_headset_payload(n: int = 1) -> bytes:
+    """NEWS_HEADSET body: 01, number of headsets."""
+    return bytes([1, _clamp(n, 255)])
+
+
+def parse_news_control(p: bytes) -> tuple[str, int] | None:
+    """NEWS_CONTROL body [01][sub][arg]: sub 1 = play (arg 1) / pause (arg 0), sub 3 = volume."""
+    if len(p) < 3:
+        return None
+    sub, arg = p[1], p[2]
+    if sub == 1:
+        return ("play", 1) if arg else ("pause", 0)
+    if sub == 3:
+        return ("volume", arg)
+    return None
