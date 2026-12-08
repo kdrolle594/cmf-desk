@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+  <title>Test Channel</title>
+  <entry>
+    <id>yt:video:vidA</id>
+    <yt:videoId>vidA</yt:videoId>
+    <title>Older video</title>
+    <published>2026-12-01T10:00:00+00:00</published>
+  </entry>
+  <entry>
+    <id>yt:video:vidC</id>
+    <yt:videoId>vidC</yt:videoId>
+    <title>Newest video</title>
+    <published>2026-12-05T12:30:00+00:00</published>
+  </entry>
+  <entry>
+    <id>yt:video:vidB</id>
+    <yt:videoId>vidB</yt:videoId>
+    <title>Middle video</title>
+    <published>2026-12-03T08:15:00+00:00</published>
+  </entry>
+</feed>

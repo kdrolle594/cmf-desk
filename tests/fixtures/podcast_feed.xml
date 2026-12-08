@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Test Podcast</title>
+    <item>
+      <title>Episode one</title>
+      <guid>guid-1</guid>
+      <pubDate>Mon, 01 Dec 2026 06:00:00 +0000</pubDate>
+      <enclosure url="https://example.com/ep1.mp3" length="1" type="audio/mpeg"/>
+      <itunes:duration>4:59</itunes:duration>
+    </item>
+    <item>
+      <title>Episode three</title>
+      <pubDate>Fri, 05 Dec 2026 06:00:00 +0000</pubDate>
+      <enclosure url="https://example.com/ep3.mp3" length="1" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>Episode two</title>
+      <guid>guid-2</guid>
+      <pubDate>Wed, 03 Dec 2026 06:00:00 +0000</pubDate>
+      <enclosure url="https://example.com/ep2.mp3" length="1" type="audio/mpeg"/>
+      <itunes:duration>300</itunes:duration>
+    </item>
+  </channel>
+</rss>
