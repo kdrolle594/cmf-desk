@@ -74,6 +74,30 @@ async def snapshot() -> Snapshot:
     return Snapshot(playing, props.title or "", props.artist or "", vol)
 
 
+async def pause_others(skip_title: str | None = None, sessions=None) -> int:
+    """Pauses every playing media session except the one titled `skip_title`. Returns how many."""
+    if sessions is None:
+        if sys.platform != "win32":
+            return 0
+        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
+        sessions = list((await Manager.request_async()).get_sessions())
+    from winrt.windows.media.control import (
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status)
+    paused = 0
+    for session in sessions:
+        try:
+            if session.get_playback_info().playback_status != Status.PLAYING:
+                continue
+            props = await session.try_get_media_properties_async()
+            if skip_title and (props.title or "") == skip_title:
+                continue
+            await session.try_pause_async()
+            paused += 1
+        except Exception as e:
+            log.debug("pausing a media session failed: %s", e)
+    return paused
+
+
 async def run(cb: Callable[[Snapshot], Awaitable[None]], read=snapshot, interval: float = 1.0,
               wake: asyncio.Event | None = None) -> None:
     """Polls `read` and calls `cb` whenever the snapshot changes. Setting `wake` polls right away.

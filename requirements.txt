@@ -9,6 +9,8 @@ winrt-Windows.ApplicationModel>=2.0 ; sys_platform == "win32"
 winrt-Windows.Foundation>=2.0 ; sys_platform == "win32"
 winrt-Windows.Foundation.Collections>=2.0 ; sys_platform == "win32"
 winrt-Windows.Media.Control>=2.0 ; sys_platform == "win32"
+winrt-Windows.Media.Playback>=2.0 ; sys_platform == "win32"
+winrt-Windows.Media.Core>=2.0 ; sys_platform == "win32"
 pycaw>=20240210 ; sys_platform == "win32"
 pystray>=0.19
 Pillow>=10
