@@ -302,3 +302,23 @@ def test_news_state_is_sent_but_not_logged(monkeypatch):
     asyncio.run(go())
     assert sent.count("news_state") == 150
     assert [e["type"] for e in server.event_log] == ["battery"]
+
+
+def test_save_played_at_the_cap_saves_once_and_keeps_the_new_id(cfg_file, monkeypatch):
+    saves = []
+    real_save = server.config.save
+    monkeypatch.setattr(server.config, "save", lambda cfg: (saves.append(1), real_save(cfg)))
+    monkeypatch.setattr(server, "NEWS_PLAYED_KEEP", 5)
+    old = [f"old{n}" for n in range(5)]
+    monkeypatch.setattr(server, "_saved_played", list(old))
+    monkeypatch.setattr(server.news_svc, "played", set(old))
+
+    server.news_svc.played.add("a-new")    # sorts before the old ids
+    server._save_played()
+    for _ in range(10):                    # later state changes with nothing newly played
+        server._save_played()
+
+    assert len(saves) == 1
+    played = server.config.load()["news"]["played"]
+    assert played == old[1:] + ["a-new"]
+    assert server.news_svc.played == set(played)

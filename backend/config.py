@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import tempfile
 from pathlib import Path
 
 DIR = Path(os.getenv("APPDATA", Path.home())) / "CMFDesk"
@@ -39,5 +40,19 @@ def load() -> dict:
 
 
 def save(cfg: dict) -> None:
+    """Writes a temp file next to config.json and swaps it in, so a crash mid-write
+    never leaves a half-written file (which load() would replace with defaults)."""
     DIR.mkdir(parents=True, exist_ok=True)
-    FILE.write_text(json.dumps(cfg, indent=2))
+    fd, tmp = tempfile.mkstemp(dir=FILE.parent, prefix=FILE.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(cfg, indent=2))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, FILE)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

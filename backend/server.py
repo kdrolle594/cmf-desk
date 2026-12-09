@@ -172,12 +172,18 @@ _saved_played: list[str] = []
 
 
 def _save_played() -> None:
-    """Persist the played ids (newest last, at most NEWS_PLAYED_KEEP) when they change."""
-    new = sorted(news_svc.played.difference(_saved_played))
+    """Persist the played ids (newest last, at most NEWS_PLAYED_KEEP) when they change.
+
+    on_change runs after each id is marked played, so `new` is normally that one id and
+    it goes last. Ids trimmed off the saved list are dropped from memory too, or they
+    would count as new on every later call."""
+    saved = set(_saved_played)
+    new = [i for i in news_svc.played if i not in saved]
     if not new:
         return
     _saved_played.extend(new)
     del _saved_played[:-NEWS_PLAYED_KEEP]
+    news_svc.played.intersection_update(_saved_played)
     cfg = config.load()
     cfg["news"] = {**cfg["news"], "played": list(_saved_played)}
     config.save(cfg)
