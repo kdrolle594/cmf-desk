@@ -18,8 +18,7 @@ from backend.protocol import (NEWS_STATUS, Cmd, news_headset_payload, news_state
 
 log = logging.getLogger("news")
 
-# The watch acks every 90D5 with an a0d5 that looks just like a News request.
-ACK_EXPIRE = 3.0   # an a0d5 this soon after an unacked 90D5 push is that push's ack
+# The watch acks every push with an a0d5 whose byte0 is 0xA5; a request has byte0 0x01.
 REPLY_GAP = 2.0    # answer at most one full request per this many seconds
 PAUSE_SETTLE = 1.0       # a page "playing" report this soon after a pause was sent before it
 PREPARE_TIMEOUT = 15.0   # a video the page hasn't reported on by then is dropped
@@ -67,8 +66,6 @@ class NewsService:
         self._index = 0                # track index of the current item for 90D5
         self._video_pos = 0.0
         self._video_dur: float | None = None
-        self._last_state_at: float | None = None
-        self._unacked = 0              # 90D5 pushes the watch hasn't acked yet
         self._last_reply_at: float | None = None
         self._preparing_since = 0.0
         self._paused_at: float | None = None
@@ -80,11 +77,9 @@ class NewsService:
 
     async def on_watch(self, cmd: Cmd, p: bytes) -> None:
         if cmd == Cmd.NEWS_REQUEST:
+            if not p or p[0] != 0x01:
+                return                     # 0xA5: the watch acking one of our pushes
             now = self._clock()
-            if self._unacked and now - self._last_state_at < ACK_EXPIRE:
-                self._unacked -= 1         # the ack of an earlier push
-                return
-            self._unacked = 0
             if self._last_reply_at is not None and now - self._last_reply_at < REPLY_GAP:
                 return                     # just answered: the watch is up to date
             self._last_reply_at = now
@@ -112,14 +107,15 @@ class NewsService:
             log.warning("news: send %s failed: %s", cmd, e)
 
     async def _push_state(self) -> None:
-        now = self._clock()
-        if self._last_state_at is None or now - self._last_state_at >= ACK_EXPIRE:
-            self._unacked = 0              # earlier acks were lost
-        self._unacked += 1
-        self._last_state_at = now
-        await self._watch_send(Cmd.NEWS_STATE, news_state_payload(
-            NEWS_STATUS[self.status], self._index if self.current else 0,
-            int(self._duration() or 0), int(self._position())))
+        if self.status == "idle" and self.current is None and self.queue:
+            # idle tells the watch the app isn't set up; with news queued report loaded
+            total = int(self.queue[0].duration or 0)
+            payload = news_state_payload(NEWS_STATUS["loaded"], 0, total, 0)
+        else:
+            payload = news_state_payload(
+                NEWS_STATUS[self.status], self._index if self.current else 0,
+                int(self._duration() or 0), int(self._position()))
+        await self._watch_send(Cmd.NEWS_STATE, payload)
 
     async def _push_volume(self, level: int) -> None:
         await self._watch_send(Cmd.NEWS_VOLUME, news_volume_payload(level, self.volume_max))

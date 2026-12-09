@@ -110,80 +110,97 @@ def test_request_replies_headset_state_volume_in_order():
         Cmd.NEWS_HEADSET, "sleep", Cmd.NEWS_STATE, "sleep", Cmd.NEWS_VOLUME]
     assert [e[1] for e in r.log if e[0] == "sleep"] == [0.05, 0.02]
     assert r.log[0][2] == bytes([1, 1])
-    assert r.log[2][2] == bytes([1, NEWS_STATUS["idle"], 0, 0, 0, 0, 0, 0])
+    assert r.log[2][2] == bytes([1, NEWS_STATUS["loaded"], 0, 0x2C, 1, 0, 0, 0])
     assert r.log[4][2] == bytes([1, 4, 5, 15, 0])
 
 
-def test_ack_after_push_is_not_a_request():
+REPLY = [Cmd.NEWS_HEADSET, Cmd.NEWS_STATE, Cmd.NEWS_VOLUME]
+
+
+def test_a5_ack_never_triggers_a_reply():
     r = Rig([pod(1)])
     r.t = 0.0
     run(r.svc.play())                      # pushes 90D5 at t=0
     r.clear()
-    r.t = 0.5
-    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    for t in (0.5, 1.6, 10.0):
+        r.t = t
+        run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\xa5"))
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b""))
     assert r.sent() == []
-    r.t = 1.6
-    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
-    assert [c for c, _ in r.sent()] == [Cmd.NEWS_HEADSET, Cmd.NEWS_STATE, Cmd.NEWS_VOLUME]
 
 
-def test_request_after_tick_is_answered_once_tick_is_acked():
+def test_a5_acks_after_a_full_reply_are_ignored():
     r = Rig([pod(1)])
     r.t = 0.0
-    run(r.svc.play())                      # push at t=0
-    r.t = 0.3
-    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))   # its ack
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    r.clear()
+    r.t = 0.2
+    for _ in range(3):                     # the watch acks 90D7, 90D5, 90D6
+        run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\xa5"))
+    assert r.sent() == []
+
+
+def test_request_after_gap_is_answered_even_right_after_a_tick():
+    r = Rig([pod(1)])
+    r.t = 0.0
+    run(r.svc.play())
     r.t = 5.0
     run(r.svc.tick())                      # push at t=5
-    r.t = 5.2
-    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))   # the tick's ack
     r.clear()
-    r.t = 5.5                              # the user opens News on the watch
+    r.t = 5.1                              # the user opens News on the watch
     run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
-    assert [c for c, _ in r.sent()] == [Cmd.NEWS_HEADSET, Cmd.NEWS_STATE, Cmd.NEWS_VOLUME]
+    assert [c for c, _ in r.sent()] == REPLY
 
 
-def test_late_acks_do_not_retrigger_replies():
-    r = Rig([pod(1)])
-    r.t = 0.0
-    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))   # a real request: full reply
-    r.t = 1.5                              # its 90D5's ack, late (slow BLE)
-    r.clear()
-    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
-    assert r.sent() == []
-    run(r.svc.play())                      # pushes at t=1.5
-    for k in range(1, 5):                  # ticks every 5 s, each acked 1.5 s late
-        r.t = 1.5 + 5 * k
-        run(r.svc.tick())
-        r.clear()
-        r.t += 1.5
-        run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
-        assert r.sent() == [], f"ack {k} was answered"
-
-
-def test_full_replies_are_rate_limited():
+def test_duplicate_request_burst_gets_one_reply():
     r = Rig([pod(1)])
     r.t = 0.0
     run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
-    r.t = 0.2
-    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))   # ack of the reply's 90D5
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))   # 1 ms later
+    r.t = 1.0
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))   # ~1 s later
+    assert [c for c, _ in r.sent()] == REPLY
+
+
+def test_requests_are_rate_limited_then_answered():
+    r = Rig([pod(1)])
+    r.t = 0.0
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
     r.clear()
-    r.t = 1.0                              # another request within 2 s of the last reply
+    r.t = 1.0
     run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
     assert r.sent() == []
     r.t = 2.5
     run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
-    assert [c for c, _ in r.sent()] == [Cmd.NEWS_HEADSET, Cmd.NEWS_STATE, Cmd.NEWS_VOLUME]
+    assert [c for c, _ in r.sent()] == REPLY
 
 
-def test_lost_ack_expires():
+def test_a5_is_not_a_control():
+    from backend.protocol import parse_news_control
+    assert parse_news_control(b"\xa5") is None
     r = Rig([pod(1)])
-    r.t = 0.0
-    run(r.svc.play())                      # push, its ack never arrives
-    r.clear()
-    r.t = 3.5
+    run(r.svc.on_watch(Cmd.NEWS_CONTROL, b"\xa5"))
+    assert r.sent() == [] and r.svc.status == "idle"
+
+
+def test_idle_with_queue_reports_loaded_to_the_watch():
+    r = Rig([pod(1)])
     run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
-    assert [c for c, _ in r.sent()] == [Cmd.NEWS_HEADSET, Cmd.NEWS_STATE, Cmd.NEWS_VOLUME]
+    assert r.log[2][2] == bytes([1, NEWS_STATUS["loaded"], 0, 0x2C, 0x01, 0, 0, 0])
+    assert r.svc.status == "idle" and r.svc.state()["status"] == "idle"
+
+
+def test_idle_with_unknown_duration_reports_loaded_total_zero():
+    item = Item(id="p9", source="NPR", kind="podcast", title="x", url="u", published=1.0, duration=None)
+    r = Rig([item])
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert r.log[2][2] == bytes([1, NEWS_STATUS["loaded"], 0, 0, 0, 0, 0, 0])
+
+
+def test_idle_with_empty_queue_reports_idle():
+    r = Rig([])
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert r.log[2][2] == bytes([1, NEWS_STATUS["idle"], 0, 0, 0, 0, 0, 0])
 
 
 def test_watch_play_sends_state_before_acting():
@@ -212,7 +229,8 @@ def test_play_with_nothing_playable_stays_idle():
         r = Rig(queue)
         run(r.svc.play())
         assert r.svc.status == "idle" and r.svc.current is None
-        assert r.states() == [NEWS_STATUS["idle"]]
+        want = "loaded" if queue else "idle"   # the watch hears loaded while news is queued
+        assert r.states() == [NEWS_STATUS[want]]
         assert not any(e[0] in ("podcast.play", "page", "pause_others") for e in r.log)
 
 
@@ -264,7 +282,7 @@ def test_item_end_marks_played_and_advances():
     r.clear()
     run(r.svc.next())
     assert r.svc.status == "idle" and r.svc.current is None
-    assert r.states()[-1] == NEWS_STATUS["idle"]
+    assert r.states()[-1] == NEWS_STATUS["loaded"]   # queue still holds the item
 
 
 def test_page_gone_while_playing_video_pauses():
@@ -345,7 +363,7 @@ def test_start_failure_does_not_leave_playing():
     run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))   # must not raise
     assert r.svc.status == "idle" and r.svc.current is None
     assert "p1" in r.svc.played
-    assert r.states()[-1] == NEWS_STATUS["idle"]
+    assert r.states()[-1] == NEWS_STATUS["loaded"]   # queue still holds the item
     assert r.changes[-1]["status"] == "idle"
 
 
@@ -362,7 +380,7 @@ def test_podcast_stream_failure_marks_played_and_goes_idle():
     assert r.svc.status == "idle" and r.svc.current is None
     assert "p1" in r.svc.played
     assert ("podcast.stop",) in r.log
-    assert r.states() == [NEWS_STATUS["idle"]]
+    assert r.states() == [NEWS_STATUS["loaded"]]   # queue still holds the item
     assert r.changes[-1]["status"] == "idle"
     run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))   # the watch can carry on
     assert r.svc.current == pod(2) and r.svc.status == "playing"
@@ -414,7 +432,7 @@ def test_video_stuck_preparing_is_dropped_by_the_tick():
     assert r.svc.status == "idle" and r.svc.current is None
     assert "v1" in r.svc.played
     assert ("page", {"type": "news_cmd", "action": "pause"}) in r.log
-    assert r.states() == [NEWS_STATUS["idle"]]
+    assert r.states() == [NEWS_STATUS["loaded"]]   # queue still holds the item
     assert r.changes[-1]["status"] == "idle"
 
 
@@ -438,7 +456,7 @@ def test_page_error_for_the_current_video_goes_idle():
     r.clear()
     run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "error"}))
     assert r.svc.status == "idle" and r.svc.current is None and "v1" in r.svc.played
-    assert r.states() == [NEWS_STATUS["idle"]]
+    assert r.states() == [NEWS_STATUS["loaded"]]   # queue still holds the item
 
 
 def test_in_flight_playing_report_after_a_pause_is_ignored():
