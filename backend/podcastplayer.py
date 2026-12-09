@@ -4,7 +4,7 @@ import logging
 import sys
 from typing import Callable
 
-from .newsfeeds import is_web_url
+from .newsfeeds import check_public_url, is_web_url
 
 log = logging.getLogger("podcastplayer")
 
@@ -56,7 +56,15 @@ class PodcastPlayer:
     async def play(self, url: str) -> None:
         if not is_web_url(url):   # never hand file: or UNC paths to the media loader
             raise ValueError("podcast URLs must be http(s)")
-        self._gen += 1
+        self._gen += 1   # the current source is being replaced: its events are stale from here
+        gen = self._gen
+        try:
+            await asyncio.to_thread(check_public_url, url)   # no local/LAN hosts (resolves DNS)
+        except ValueError:
+            await self.stop()   # don't leave the old source playing with its events ignored
+            raise
+        if gen != self._gen:
+            return   # stopped or replaced while the host was checked
         if sys.platform != "win32":
             return
         self._open(url)

@@ -1,6 +1,8 @@
 """Feed parsing for Essential News: YouTube Atom feeds, podcast RSS, Shorts check, channel lookup."""
 import asyncio
+import ipaddress
 import re
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,6 +39,101 @@ def is_web_url(url: str, https_only: bool = False) -> bool:
         return False
     schemes = ("https",) if https_only else ("http", "https")
     return u.scheme.lower() in schemes and bool(u.hostname)
+
+
+# ---------- Public-host check (feeds are third-party: keep them off this PC and the LAN) ----------
+_LOCAL_NAMES = ("localhost",)
+_LOCAL_SUFFIXES = (".localhost", ".local", ".lan", ".internal", ".home.arpa")
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_NUM = re.compile(r"(0x[0-9a-f]*|[0-9]+)\Z")
+
+
+def is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = (ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+                 or (ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF) if ip in _NAT64 else None))
+        if inner is not None and not is_public_ip(inner):
+            return False
+    return not (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified or ip in _CGNAT) and ip.is_global
+
+
+def _ipv4_number(host: str) -> ipaddress.IPv4Address | None:
+    """Parse inet_aton-style forms (2130706433, 0x7f000001, 0x7f.1, 0177.0.0.1, 127.1); None if invalid."""
+    parts = host.split(".")
+    if len(parts) > 4 or not all(_NUM.match(p) for p in parts):
+        return None
+    try:
+        nums = [int(p, 16) if p.startswith("0x") else int(p, 8) if len(p) > 1 and p[0] == "0" else int(p)
+                for p in (q if q != "0x" else "0x0" for q in parts)]
+    except ValueError:
+        return None
+    *head, last = nums
+    if any(n > 255 for n in head) or last >= 256 ** (5 - len(nums)):
+        return None
+    value = 0
+    for n in head:
+        value = value * 256 + n
+    return ipaddress.IPv4Address(value * 256 ** (5 - len(nums)) + last)
+
+
+def _literal_ip(host: str):
+    """The address an IP-literal host names; False if it looks numeric but is not a valid address; None for names."""
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        pass
+    if _NUM.match(host.rsplit(".", 1)[-1]):   # a numeric last label means an IPv4 address to browsers/WinINet
+        return _ipv4_number(host) or False
+    return None
+
+
+def is_public_host(host: str, resolve: bool = True) -> bool:
+    """False for IP literals and names that point at this PC or the local network.
+
+    With resolve, a hostname must also resolve, and every address it resolves to must be public.
+    """
+    host = (host or "").strip().strip("[]").lower().rstrip(".")
+    if not host:
+        return False
+    ip = _literal_ip(host)
+    if ip is False:
+        return False
+    if ip is not None:
+        return is_public_ip(ip)
+    if host in _LOCAL_NAMES or host.endswith(_LOCAL_SUFFIXES):
+        return False
+    if not resolve:
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return False
+    addrs = set()
+    for info in infos:
+        try:
+            addrs.add(ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]))
+        except ValueError:
+            return False
+    return bool(addrs) and all(is_public_ip(a) for a in addrs)
+
+
+def is_public_url(url: str, resolve: bool = True) -> bool:
+    """An http(s) URL whose host is public (see is_public_host). Blocking when resolve is True."""
+    if not is_web_url(url):
+        return False
+    try:
+        host = urllib.parse.urlsplit(url).hostname
+    except ValueError:
+        return False
+    return is_public_host(host, resolve=resolve)
+
+
+def check_public_url(url: str) -> None:
+    """Raise ValueError unless url is http(s) to a public host. Resolves DNS: call off the event loop."""
+    if not is_public_url(url):
+        raise ValueError("refusing a URL that points at this PC or the local network")
 
 
 def _text(el, tag: str) -> str:
@@ -84,7 +181,7 @@ def parse_podcast_feed(xml: str, source: str) -> list[Item]:
     for e in root.iter("item"):
         enc = e.find("enclosure")
         url = enc.get("url", "") if enc is not None else ""
-        if not is_web_url(url):   # feeds are third-party: no file:, UNC or other schemes
+        if not is_public_url(url, resolve=False):   # third-party: no file:/UNC, no local/LAN hosts
             continue
         try:
             dt = parsedate_to_datetime(_text(e, "pubDate"))
@@ -130,12 +227,20 @@ def _web_opener(redirects: urllib.request.HTTPRedirectHandler) -> urllib.request
 def _check(url: str) -> None:
     if not is_web_url(url):
         raise ValueError("only http(s) URLs can be fetched")
+    check_public_url(url)
+
+
+class _PublicRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows redirects only to public http(s) hosts, checked on every hop."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _fetch_text(url: str) -> str:
     _check(url)
     req = urllib.request.Request(url, headers=_UA)
-    with _web_opener(urllib.request.HTTPRedirectHandler()).open(req, timeout=15) as r:
+    with _web_opener(_PublicRedirect()).open(req, timeout=15) as r:
         return r.read().decode("utf-8", errors="replace")
 
 

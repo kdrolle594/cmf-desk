@@ -5,6 +5,15 @@ import pytest
 from backend.podcastplayer import PodcastPlayer
 
 
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    """No real DNS in tests: every hostname resolves to a public address unless a test says otherwise."""
+    import socket
+    from backend import newsfeeds
+    monkeypatch.setattr(newsfeeds.socket, "getaddrinfo",
+                        lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))])
+
+
 @pytest.mark.parametrize("url", ["file:///C:/x.mp3", r"\host\share\x.mp3", "smb://h/x.mp3", ""])
 def test_play_refuses_non_http(url):
     with pytest.raises(ValueError):
@@ -51,3 +60,16 @@ def test_events_from_a_replaced_or_stopped_source_are_ignored(monkeypatch):
         await asyncio.sleep(0)
     asyncio.run(go())
     assert got == [("open", "https://x/1.mp3"), ("open", "https://x/2.mp3"), "ended"]
+
+
+@pytest.mark.parametrize("url", ["http://192.168.1.1/a.mp3", "http://127.0.0.1:8765/api/x",
+                                 "http://169.254.169.254/", "http://lan-host.example/a.mp3"])
+def test_play_refuses_local_network_urls(monkeypatch, url):
+    import socket
+    from backend import newsfeeds
+    monkeypatch.setattr(newsfeeds.socket, "getaddrinfo",
+                        lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.7", 0))])
+    p = PodcastPlayer()
+    monkeypatch.setattr(p, "_open", lambda url: pytest.fail("opened a local URL"))
+    with pytest.raises(ValueError):
+        asyncio.run(p.play(url))

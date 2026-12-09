@@ -82,3 +82,99 @@ def test_fetch_text_refuses_non_http(tmp_path):
         assert "secret" not in str(e.value)
         with pytest.raises(Exception):
             asyncio.run(nf.head_status(url))
+
+
+# ---------- SSRF: feeds must not make this PC fetch local/LAN addresses ----------
+import socket
+
+import pytest
+
+
+def _resolve_to(monkeypatch, *addrs):
+    def fake(host, *a, **k):
+        if not addrs:
+            raise socket.gaierror("no such host")
+        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 (ip, 0, 0, 0) if ":" in ip else (ip, 0)) for ip in addrs]
+    monkeypatch.setattr(nf.socket, "getaddrinfo", fake)
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1/a", "http://10.1.2.3/a", "http://192.168.1.1/a", "http://172.16.0.9/a",
+    "http://169.254.169.254/latest/meta-data", "http://100.64.0.1/a", "http://0.0.0.0/a",
+    "http://224.0.0.251/a", "http://[::1]/a", "http://[::ffff:127.0.0.1]/a", "http://[fe80::1]/a",
+    "http://[fd00::1]/a", "http://2130706433/a", "http://0x7f000001/a", "http://0x7f.1/a",
+    "http://0177.0.0.1/a", "http://127.1/a", "http://localhost:8765/api", "http://LOCALHOST./a",
+    "http://a.localhost/a", "http://foo.local/a", "http://router.lan/a", "http://db.internal/a",
+    "http://nas.home.arpa/a",
+])
+def test_non_public_urls_are_refused(monkeypatch, url):
+    _resolve_to(monkeypatch, "93.184.216.34")   # even if DNS would say public
+    assert not nf.is_public_url(url, resolve=False)
+    with pytest.raises(ValueError):
+        nf.check_public_url(url)
+
+
+def test_hostname_resolving_to_lan_is_refused(monkeypatch):
+    _resolve_to(monkeypatch, "192.168.1.5")
+    with pytest.raises(ValueError):
+        nf.check_public_url("https://evil.example.com/feed")
+
+
+def test_hostname_with_any_private_address_is_refused(monkeypatch):
+    _resolve_to(monkeypatch, "93.184.216.34", "127.0.0.1")
+    with pytest.raises(ValueError):
+        nf.check_public_url("https://evil.example.com/feed")
+
+
+def test_hostname_resolving_to_public_is_allowed(monkeypatch):
+    _resolve_to(monkeypatch, "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946")
+    nf.check_public_url("http://example.com/ep.mp3")
+    nf.check_public_url("https://93.184.216.34/ep.mp3")
+
+
+def test_dns_failure_is_refused(monkeypatch):
+    _resolve_to(monkeypatch)
+    with pytest.raises(ValueError):
+        nf.check_public_url("https://nope.example.com/feed")
+
+
+def test_fetch_text_checks_host_before_opening(monkeypatch):
+    _resolve_to(monkeypatch, "10.0.0.1")
+    monkeypatch.setattr(nf, "_web_opener", lambda *a: pytest.fail("opened a non-public URL"))
+    with pytest.raises(ValueError):
+        nf._fetch_text("https://feeds.example.com/rss")
+    with pytest.raises(ValueError):
+        nf._head_status("https://feeds.example.com/rss")
+
+
+def test_redirect_to_local_address_is_refused(monkeypatch):
+    import urllib.request
+    _resolve_to(monkeypatch, "93.184.216.34")
+    handler = nf._PublicRedirect()
+    req = urllib.request.Request("https://feeds.example.com/rss")
+    for target in ("http://127.0.0.1/", "http://192.168.1.1/admin", "http://localhost:8765/api/x"):
+        with pytest.raises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, target)
+    ok = handler.redirect_request(req, None, 302, "Found", {}, "https://cdn.example.com/rss")
+    assert ok.full_url == "https://cdn.example.com/rss"
+
+
+def test_fetch_text_uses_the_checking_redirect_handler(monkeypatch):
+    _resolve_to(monkeypatch, "93.184.216.34")
+    seen = []
+
+    class Opener:
+        def open(self, *a, **k):
+            raise RuntimeError("stop")
+
+    monkeypatch.setattr(nf, "_web_opener", lambda h: seen.append(h) or Opener())
+    with pytest.raises(RuntimeError):
+        nf._fetch_text("https://feeds.example.com/rss")
+    assert isinstance(seen[0], nf._PublicRedirect)
+
+
+def test_podcast_feed_drops_local_enclosures():
+    xml = _rss("http://192.168.1.5/a.mp3", "http://127.0.0.1:8765/api/x", "http://localhost/a.mp3",
+               "http://[::1]/a.mp3", "http://2130706433/a.mp3", "http://media.example.com/ep.mp3")
+    assert [i.url for i in nf.parse_podcast_feed(xml, "P")] == ["http://media.example.com/ep.mp3"]
