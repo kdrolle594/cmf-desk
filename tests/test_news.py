@@ -197,6 +197,19 @@ def test_idle_with_unknown_duration_reports_loaded_total_zero():
     assert r.log[2][2] == bytes([1, NEWS_STATUS["loaded"], 0, 0, 0, 0, 0, 0])
 
 
+def test_loaded_only_while_unplayed_news_is_queued():
+    second = Item(id="p2", source="NPR", kind="podcast", title="x", url="u", published=1.0, duration=120)
+    r = Rig([pod(1), second])
+    r.svc.played.update({"p1", "p2"})
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert r.log[2][2] == bytes([1, NEWS_STATUS["idle"], 0, 0, 0, 0, 0, 0])
+    r.clear()
+    r.t = 200.0
+    r.svc.played.discard("p2")
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert r.log[2][2] == bytes([1, NEWS_STATUS["loaded"], 0, 120, 0, 0, 0, 0])
+
+
 def test_idle_with_empty_queue_reports_idle():
     r = Rig([])
     run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
@@ -282,7 +295,7 @@ def test_item_end_marks_played_and_advances():
     r.clear()
     run(r.svc.next())
     assert r.svc.status == "idle" and r.svc.current is None
-    assert r.states()[-1] == NEWS_STATUS["loaded"]   # queue still holds the item
+    assert r.states()[-1] == NEWS_STATUS["idle"]
 
 
 def test_page_gone_while_playing_video_pauses():
@@ -363,7 +376,7 @@ def test_start_failure_does_not_leave_playing():
     run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))   # must not raise
     assert r.svc.status == "idle" and r.svc.current is None
     assert "p1" in r.svc.played
-    assert r.states()[-1] == NEWS_STATUS["loaded"]   # queue still holds the item
+    assert r.states()[-1] == NEWS_STATUS["idle"]
     assert r.changes[-1]["status"] == "idle"
 
 
@@ -380,7 +393,7 @@ def test_podcast_stream_failure_marks_played_and_goes_idle():
     assert r.svc.status == "idle" and r.svc.current is None
     assert "p1" in r.svc.played
     assert ("podcast.stop",) in r.log
-    assert r.states() == [NEWS_STATUS["loaded"]]   # queue still holds the item
+    assert r.states() == [NEWS_STATUS["loaded"]]   # p2 is still unplayed
     assert r.changes[-1]["status"] == "idle"
     run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))   # the watch can carry on
     assert r.svc.current == pod(2) and r.svc.status == "playing"
@@ -432,7 +445,7 @@ def test_video_stuck_preparing_is_dropped_by_the_tick():
     assert r.svc.status == "idle" and r.svc.current is None
     assert "v1" in r.svc.played
     assert ("page", {"type": "news_cmd", "action": "pause"}) in r.log
-    assert r.states() == [NEWS_STATUS["loaded"]]   # queue still holds the item
+    assert r.states() == [NEWS_STATUS["loaded"]]   # v2 is still unplayed
     assert r.changes[-1]["status"] == "idle"
 
 
@@ -456,7 +469,7 @@ def test_page_error_for_the_current_video_goes_idle():
     r.clear()
     run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "error"}))
     assert r.svc.status == "idle" and r.svc.current is None and "v1" in r.svc.played
-    assert r.states() == [NEWS_STATUS["loaded"]]   # queue still holds the item
+    assert r.states() == [NEWS_STATUS["loaded"]]   # v2 is still unplayed
 
 
 def test_in_flight_playing_report_after_a_pause_is_ignored():

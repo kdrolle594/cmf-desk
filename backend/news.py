@@ -107,9 +107,10 @@ class NewsService:
             log.warning("news: send %s failed: %s", cmd, e)
 
     async def _push_state(self) -> None:
-        if self.status == "idle" and self.current is None and self.queue:
-            # idle tells the watch the app isn't set up; with news queued report loaded
-            total = int(self.queue[0].duration or 0)
+        unplayed = next((i for i in self.queue if i.id not in self.played), None)
+        if self.status == "idle" and self.current is None and unplayed is not None:
+            # idle tells the watch the app isn't set up; with unplayed news queued report loaded
+            total = int(unplayed.duration or 0)
             payload = news_state_payload(NEWS_STATUS["loaded"], 0, total, 0)
         else:
             payload = news_state_payload(
