@@ -122,3 +122,33 @@ svg text.nowlbl { fill: #ff4b52; }
   .chipcol { justify-items: start; }
   .scrollx svg { min-width: 620px; }
 }
+
+/* ---- news tab ---- */
+.dim { color: var(--dim2); }
+.hint.err { color: #ff4b52; }
+.newsbanner { margin: 0; padding: 12px 18px; border: 1px dashed var(--red); border-radius: 14px; color: var(--fg);
+  font-size: 14px; text-align: center; }
+.newsgrid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+.newsvideo { aspect-ratio: 16 / 9; width: 100%; background: #000; border-radius: 12px; overflow: hidden; }
+.newsvideo.short { aspect-ratio: 9 / 16; width: auto; height: min(70vh, 620px); margin: 0 auto; }
+.newsvideo iframe { width: 100%; height: 100%; border: 0; display: block; }
+.newspod { border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+.newspodtitle { font-size: 16px; margin: 10px 0 14px; line-height: 1.4; }
+.newspod .track { height: 8px; background: #151515; border-radius: 3px; overflow: hidden; }
+.newspod .fill { height: 100%; width: 0; background: var(--fg); }
+.newsnow { margin: 0 0 12px; font-size: 14px; line-height: 1.5; }
+.newstime { color: var(--dim2); white-space: nowrap; }
+.newslist, .newssources { list-style: none; padding: 0; margin: 0; }
+.newslist li { padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.newslist small { display: block; color: var(--dim2); margin-top: 2px; }
+.newssources li { padding: 8px 0; border-top: 1px solid var(--line); }
+.newssources .hint { margin: 6px 0 0; }
+.srcrow { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 14px; }
+.srcname { flex: 1; min-width: 140px; }
+.srcrow .dim { font-size: 13px; }
+button.x { padding: 6px 11px; letter-spacing: 0; }
+.newsadd { display: flex; gap: 8px; margin-top: 14px; }
+.newsadd input { flex: 1; min-width: 0; background: #000; color: var(--fg); border: 1px solid var(--line);
+  border-radius: 10px; padding: 9px 12px; font: inherit; font-size: 13px; }
+.newsadd + .hint { margin: 8px 0 0; }
+@media (max-width: 760px) { .newsgrid { grid-template-columns: 1fr; } }

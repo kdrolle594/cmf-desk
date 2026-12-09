@@ -1,6 +1,7 @@
 const API = location.origin.startsWith("http://localhost") || location.origin.startsWith("http://127.0.0.1")
   ? "" : "http://localhost:8765";
 import * as health from "./health.js";
+import * as news from "./news.js";
 import { clock } from "./charts.js";
 
 const $ = (s) => document.querySelector(s);
@@ -59,6 +60,7 @@ function handle(e) {
       log(`health sync: ${e.status}`);
       health.refresh(currentTab());
       break;
+    case "news_state": case "news_cmd": news.handle(e); break;
   }
 }
 
@@ -75,7 +77,7 @@ function setSynced(ts, busy = false) {
 }
 
 // ---- tabs (location.hash) ----
-const TABS = ["today", "sleep", "trends", "watch"];
+const TABS = ["today", "sleep", "trends", "news", "watch"];
 function currentTab() {
   const t = location.hash.slice(1);
   return TABS.includes(t) ? t : "today";
@@ -85,12 +87,17 @@ function showTab() {
   document.querySelectorAll("[data-page]").forEach((p) => (p.hidden = p.dataset.page !== t));
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === t));
   health.refresh(t);
+  if (t === "news") news.show();
 }
 window.addEventListener("hashchange", showTab);
 
+let sock = null;
+const wsSend = (msg) => { if (sock?.readyState === WebSocket.OPEN) sock.send(JSON.stringify(msg)); };
+
 function connectWS() {
   const ws = new WebSocket((API || location.origin).replace("http", "ws") + "/ws");
-  ws.onopen = () => { $("#offline").hidden = true; refresh(); };
+  sock = ws;
+  ws.onopen = () => { $("#offline").hidden = true; refresh(); news.onConnect(); };
   ws.onmessage = (m) => handle(JSON.parse(m.data));
   ws.onclose = () => { $("#offline").hidden = false; setTimeout(connectWS, 3000); };
 }
@@ -171,5 +178,6 @@ $("#blocked").onchange = saveSettings;
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 health.init(api);
+news.init(api, wsSend);
 showTab();
 connectWS();

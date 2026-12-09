@@ -18,6 +18,7 @@
     <a href="#today" data-tab="today">Today</a>
     <a href="#sleep" data-tab="sleep">Sleep</a>
     <a href="#trends" data-tab="trends">Trends</a>
+    <a href="#news" data-tab="news">News</a>
     <a href="#watch" data-tab="watch">Watch</a>
   </nav>
   <div class="status">
@@ -86,6 +87,45 @@
   <div id="insights" class="insights"></div>
   <div id="trendGrid" class="grid2"></div>
   <div class="legend"><span><i class="sw" style="background:#4a4a4a"></i>Daily</span><span><i class="sw" style="background:var(--fg)"></i>Weekly average</span></div>
+</section>
+
+<section class="page" data-page="news" hidden>
+  <p class="newsbanner" id="newsBanner">Click once to allow videos</p>
+  <div class="card">
+    <div class="top">
+      <h2>NEWS</h2>
+      <div class="row">
+        <button id="newsPlay" data-action="play">&#9654; PLAY</button>
+        <button id="newsNext" class="ghost">&#9197; NEXT</button>
+      </div>
+    </div>
+    <div class="newsgrid">
+      <div class="newsmedia">
+        <div class="newsvideo" id="newsVideo" hidden><div id="ytPlayer"></div></div>
+        <div class="newspod" id="newsPod" hidden>
+          <div class="label">PODCAST</div>
+          <div class="newspodtitle" id="newsPodTitle"></div>
+          <div class="track"><div class="fill" id="newsPodFill"></div></div>
+        </div>
+        <p class="empty" id="newsIdle">Loading the news…</p>
+      </div>
+      <div>
+        <p class="newsnow"><span id="newsNow"></span> <span class="newstime" id="newsTime"></span></p>
+        <p class="hint" id="newsMsg" hidden></p>
+        <h2>UP NEXT</h2>
+        <ul class="newslist" id="newsQueue"></ul>
+      </div>
+    </div>
+  </div>
+  <div class="card" id="newsSourcesCard">
+    <h2>SOURCES</h2>
+    <ul class="newssources" id="newsSources"></ul>
+    <form id="newsAdd" class="newsadd">
+      <input type="text" id="newsAddUrl" placeholder="+ Add YouTube channel or podcast URL" aria-label="YouTube channel or podcast URL" autocomplete="off">
+      <button>ADD</button>
+    </form>
+    <p class="hint" id="newsAddMsg" hidden></p>
+  </div>
 </section>
 
 <main class="page" data-page="watch" hidden>
