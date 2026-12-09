@@ -2,6 +2,7 @@
 import asyncio
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -26,6 +27,16 @@ class Item:
     published: float           # epoch seconds
     duration: int | None
     is_short: bool | None = None
+
+
+def is_web_url(url: str, https_only: bool = False) -> bool:
+    """True for an absolute http(s) URL with a host (never file:, UNC paths or other schemes)."""
+    try:
+        u = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    schemes = ("https",) if https_only else ("http", "https")
+    return u.scheme.lower() in schemes and bool(u.hostname)
 
 
 def _text(el, tag: str) -> str:
@@ -73,7 +84,7 @@ def parse_podcast_feed(xml: str, source: str) -> list[Item]:
     for e in root.iter("item"):
         enc = e.find("enclosure")
         url = enc.get("url", "") if enc is not None else ""
-        if not url:
+        if not is_web_url(url):   # feeds are third-party: no file:, UNC or other schemes
             continue
         try:
             dt = parsedate_to_datetime(_text(e, "pubDate"))
@@ -105,8 +116,26 @@ def channel_id_from_html(html: str) -> str | None:
 
 
 # ---------- HTTP (blocking; run in a thread) ----------
+def _web_opener(redirects: urllib.request.HTTPRedirectHandler) -> urllib.request.OpenerDirector:
+    """An opener with only HTTP(S) handlers: no file:, ftp: or data: URLs, even via redirects."""
+    opener = urllib.request.OpenerDirector()
+    for h in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(),
+              urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
+              urllib.request.HTTPDefaultErrorHandler(), redirects,
+              urllib.request.HTTPErrorProcessor()):
+        opener.add_handler(h)
+    return opener
+
+
+def _check(url: str) -> None:
+    if not is_web_url(url):
+        raise ValueError("only http(s) URLs can be fetched")
+
+
 def _fetch_text(url: str) -> str:
-    with urllib.request.urlopen(urllib.request.Request(url, headers=_UA), timeout=15) as r:
+    _check(url)
+    req = urllib.request.Request(url, headers=_UA)
+    with _web_opener(urllib.request.HTTPRedirectHandler()).open(req, timeout=15) as r:
         return r.read().decode("utf-8", errors="replace")
 
 
@@ -116,7 +145,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _head_status(url: str) -> int:
-    opener = urllib.request.build_opener(_NoRedirect)
+    _check(url)
+    opener = _web_opener(_NoRedirect())
     try:
         with opener.open(urllib.request.Request(url, headers=_UA, method="HEAD"), timeout=15) as r:
             return r.status

@@ -190,7 +190,7 @@ def test_post_sources_unknown_channel_is_400(c, cfg_file, monkeypatch):
         "podcasts": [], "youtube": [{"name": "X", "url": "https://www.youtube.com/@nope"}],
         "max_age_hours": 24})
     assert r.status_code == 400
-    assert "https://www.youtube.com/@nope" in r.json()["detail"]
+    assert r.json()["detail"] == "Couldn't find a YouTube channel at that address"
     assert not cfg_file.exists()
 
 
@@ -249,3 +249,56 @@ def test_watch_emits_news_events():
     w = Watch(on_event)
     asyncio.run(w._handle(server.Cmd.NEWS_REQUEST, b"\x01", server.Cmd.NEWS_REQUEST.value))
     assert events == [{"type": "news", "cmd": "NEWS_REQUEST", "payload": "01"}]
+
+
+@pytest.mark.parametrize("url", ["file:///C:/x", "http://127.0.0.1/", "https://example.com/",
+                                 "http://www.youtube.com/@x", "https://youtube.com.evil.com/@x"])
+def test_post_sources_rejects_bad_channel_urls_without_fetching(c, cfg_file, monkeypatch, url):
+    fetched = []
+
+    async def fetch(u):
+        fetched.append(u)
+        return '"channelId":"UCx"'
+    monkeypatch.setattr(server.newsfeeds, "fetch_text", fetch)
+    r = c.post("/api/news/sources", json={
+        "podcasts": [], "youtube": [{"name": "X", "url": url}], "max_age_hours": 24})
+    assert r.status_code == 400 and fetched == []
+    assert not cfg_file.exists()
+
+
+@pytest.mark.parametrize("url", ["file:///C:/x", "http://feeds.example/rss", r"\host\share\x"])
+def test_post_sources_rejects_non_https_podcasts(c, cfg_file, url):
+    r = c.post("/api/news/sources", json={
+        "podcasts": [{"name": "P", "url": url}], "youtube": [], "max_age_hours": 24})
+    assert r.status_code == 400
+    assert not cfg_file.exists()
+
+
+def test_channel_lookup_error_does_not_echo_details(c, cfg_file, monkeypatch):
+    async def fetch(u):
+        raise OSError(r"C:\secret\path leaked")
+    monkeypatch.setattr(server.newsfeeds, "fetch_text", fetch)
+    r = c.post("/api/news/sources", json={
+        "podcasts": [], "youtube": [{"name": "X", "url": "https://m.youtube.com/@x"}],
+        "max_age_hours": 24})
+    assert r.status_code == 400
+    assert r.json()["detail"] == "Couldn't find a YouTube channel at that address"
+
+
+def test_news_state_is_sent_but_not_logged(monkeypatch):
+    import asyncio
+    sent = []
+
+    class Sock:
+        async def send_json(self, e):
+            sent.append(e["type"])
+    monkeypatch.setattr(server, "clients", {Sock()})
+    monkeypatch.setattr(server, "event_log", [])
+
+    async def go():
+        await server.broadcast({"type": "battery", "level": 50, "charging": False})
+        for _ in range(150):
+            await server.broadcast({"type": "news_state", "status": "playing"})
+    asyncio.run(go())
+    assert sent.count("news_state") == 150
+    assert [e["type"] for e in server.event_log] == ["battery"]

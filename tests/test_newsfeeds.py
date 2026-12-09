@@ -56,3 +56,29 @@ def test_channel_id_from_html():
     assert nf.channel_id_from_html('x "channelId":"UCabc123_-" y') == "UCabc123_-"
     assert nf.channel_id_from_html('<meta itemprop="identifier" content="UCxyz789">') == "UCxyz789"
     assert nf.channel_id_from_html("<html>nothing</html>") is None
+
+
+def _rss(*urls):
+    items = "".join(f"<item><title>E{n}</title><guid>g{n}</guid>"
+                    f"<pubDate>Tue, 08 Dec 2026 10:00:00 GMT</pubDate>"
+                    f'<enclosure url="{u}"/></item>' for n, u in enumerate(urls))
+    return f"<rss><channel>{items}</channel></rss>"
+
+
+def test_podcast_feed_keeps_only_http_urls():
+    xml = _rss("file:///C:/secret.mp3", r"\host\share\a.mp3", "//host/share/a.mp3",
+               "smb://host/a.mp3", "http://x/a.mp3", "https://x/b.mp3")
+    assert [i.url for i in nf.parse_podcast_feed(xml, "P")] == ["http://x/a.mp3", "https://x/b.mp3"]
+
+
+def test_fetch_text_refuses_non_http(tmp_path):
+    import asyncio
+    import pytest
+    f = tmp_path / "x.txt"
+    f.write_text("secret")
+    for url in (f.as_uri(), "data:text/plain,secret", "ftp://127.0.0.1/x"):
+        with pytest.raises(Exception) as e:
+            asyncio.run(nf.fetch_text(url))
+        assert "secret" not in str(e.value)
+        with pytest.raises(Exception):
+            asyncio.run(nf.head_status(url))

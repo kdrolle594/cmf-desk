@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
@@ -33,8 +34,9 @@ event_log: list[dict] = []
 
 
 async def broadcast(event: dict) -> None:
-    event_log.append(event)
-    del event_log[:-100]
+    if event["type"] != "news_state":   # frequent; pages get it from GET /api/news instead
+        event_log.append(event)
+        del event_log[:-100]
     syncer.handle_event(event)
     if event["type"] == "music_button" and config.load()["media_control"]:
         _spawn(handle_music_button(event["button"]))
@@ -521,22 +523,33 @@ async def get_news():
     return {"state": news_svc.state(), "sources": config.load()["news"], "errors": news_errors}
 
 
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com"}
+NO_CHANNEL = "Couldn't find a YouTube channel at that address"
+
+
 async def _channel_id(src: YoutubeSource) -> str:
     if src.channel_id:
         return src.channel_id
     if not src.url:
         raise HTTPException(400, f'"{src.name}" needs a channel URL or channel ID')
+    if (not newsfeeds.is_web_url(src.url, https_only=True)
+            or urlsplit(src.url).hostname not in YOUTUBE_HOSTS):
+        raise HTTPException(400, "Use a YouTube channel address (https://www.youtube.com/...)")
     try:
         cid = newsfeeds.channel_id_from_html(await newsfeeds.fetch_text(src.url))
     except Exception as e:
-        raise HTTPException(400, f"Couldn't open {src.url}: {e}")
+        log.warning("news: channel lookup for %s failed: %s", src.url, e)
+        cid = None
     if not cid:
-        raise HTTPException(400, f"No YouTube channel found at {src.url}")
+        raise HTTPException(400, NO_CHANNEL)
     return cid
 
 
 @app.post("/api/news/sources")
 async def set_news_sources(req: NewsSources):
+    for p in req.podcasts:
+        if not newsfeeds.is_web_url(p.url, https_only=True):
+            raise HTTPException(400, f'"{p.name}" needs an https:// feed address')
     youtube = [{"name": y.name, "channel_id": await _channel_id(y), "mode": y.mode}
                for y in req.youtube]
     cfg = config.load()

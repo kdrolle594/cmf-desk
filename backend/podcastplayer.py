@@ -4,6 +4,8 @@ import logging
 import sys
 from typing import Callable
 
+from .newsfeeds import is_web_url
+
 log = logging.getLogger("podcastplayer")
 
 
@@ -33,6 +35,8 @@ class PodcastPlayer:
             self.on_ended()
 
     async def play(self, url: str) -> None:
+        if not is_web_url(url):   # never hand file: or UNC paths to the media loader
+            raise ValueError("podcast URLs must be http(s)")
         if sys.platform != "win32":
             return
         from winrt.windows.foundation import Uri
