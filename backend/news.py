@@ -21,6 +21,7 @@ log = logging.getLogger("news")
 # The watch acks every 90D5 with an a0d5 that looks just like a News request.
 ACK_EXPIRE = 3.0   # an a0d5 this soon after an unacked 90D5 push is that push's ack
 REPLY_GAP = 2.0    # answer at most one full request per this many seconds
+PREPARE_TIMEOUT = 15.0   # a video the page hasn't reported on by then is dropped
 ACTIVE = ("playing", "preparing")
 
 
@@ -68,6 +69,7 @@ class NewsService:
         self._last_state_at: float | None = None
         self._unacked = 0              # 90D5 pushes the watch hasn't acked yet
         self._last_reply_at: float | None = None
+        self._preparing_since = 0.0
         self._end_tasks: set[asyncio.Task] = set()
         podcast.on_ended = self._podcast_ended
         podcast.on_failed = self._podcast_failed
@@ -144,6 +146,8 @@ class NewsService:
             await self._changed()
             return
         target = "preparing" if self.current.kind == "youtube" and not self._started else "playing"
+        if target == "preparing":
+            self._preparing_since = self._clock()
         if from_watch:
             self.status = target
             await self._push_state()
@@ -283,6 +287,9 @@ class NewsService:
             if (self.current is None or self.current.kind != "youtube"
                     or msg.get("video_id") != self.current.url):
                 return
+            if msg.get("state") == "error":    # the page couldn't load the player
+                await self._fail(self.current, "the page couldn't play it")
+                return
             self._video_pos = float(msg.get("position") or 0)
             self._video_dur = float(msg.get("duration") or 0) or None
             state = msg.get("state")
@@ -323,7 +330,12 @@ class NewsService:
         return self._video_dur
 
     async def tick(self) -> None:
-        if self.status == "playing":
+        if (self.status == "preparing" and self.current is not None
+                and self._clock() - self._preparing_since >= PREPARE_TIMEOUT):
+            # The page never started it: the player script didn't load, autoplay was
+            # blocked, the page went quiet. Don't leave the watch on "preparing" forever.
+            await self._fail(self.current, "the page never started the video")
+        elif self.status == "playing":
             await self._push_state()
 
     def state(self) -> dict:

@@ -119,14 +119,20 @@ function reportVideo(name) {
 
 function onYtState(code) {
   clearInterval(ticker); ticker = null;
+  // A pause that came while the video was still loading: autoplay can start it afterwards.
+  if (code === 1 && want === "pause") { player.pauseVideo(); return; }
   if (code === 1) ticker = setInterval(() => reportVideo("playing"), 2000);
   if (YT_STATES[code]) reportVideo(YT_STATES[code]);
 }
 
+let want = "play";   // what the backend last asked for: "play" or "pause"
+
 async function command(c) {
+  want = c.action === "pause" ? "pause" : "play";
   try {
     if (c.action === "load") {
       curVideo = c.video_id;
+      $("#newsVideo").hidden = false;   // give the player a box to start in before render() runs
       const fresh = !playerP;
       const p = await getPlayer(c.video_id);
       if (!fresh) p.loadVideoById(c.video_id);
@@ -134,7 +140,13 @@ async function command(c) {
       const p = await playerP;
       if (c.action === "play") p.playVideo(); else p.pauseVideo();
     }
-  } catch (e) { message("#newsMsg", e.message, true); }
+  } catch (e) {
+    message("#newsMsg", e.message, true);
+    // The player script didn't load: tell the backend, or it waits in "preparing".
+    if (c.action === "load" && curVideo === c.video_id) {
+      send({ type: "news_video", video_id: c.video_id, state: "error", position: 0, duration: 0 });
+    }
+  }
 }
 
 // ---- rendering ----

@@ -84,7 +84,8 @@ function currentTab() {
 }
 function showTab() {
   const t = currentTab();
-  document.querySelectorAll("[data-page]").forEach((p) => (p.hidden = p.dataset.page !== t));
+  // inert: the News page stays laid out off-screen when hidden (style.css); keep it out of tab order
+  document.querySelectorAll("[data-page]").forEach((p) => { p.hidden = p.inert = p.dataset.page !== t; });
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === t));
   health.refresh(t);
   if (t === "news") news.show();

@@ -13,6 +13,10 @@ h2 { font-size: 12px; letter-spacing: 3px; color: var(--dim); margin: 0 0 14px; 
 main { max-width: 860px; margin: 0 auto; padding: 24px; display: grid; gap: 16px;
   grid-template-columns: 1fr 1fr; }
 main[hidden], .page[hidden], [hidden] { display: none !important; }
+/* A hidden News tab stays laid out off-screen (and inert), so a video the watch starts while
+   another tab is open still gets a rendered player to autoplay in. */
+.page[data-page="news"][hidden] { display: grid !important; position: fixed; left: -10000px; top: 0;
+  width: 980px; pointer-events: none; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px; }
 .hero { grid-column: 1 / -1; display: flex; gap: 40px; align-items: center; flex-wrap: wrap; }
 .dotnum { font-family: "Doto", monospace; font-weight: 900; font-size: 96px; line-height: 1; }

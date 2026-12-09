@@ -399,6 +399,48 @@ def test_page_gone_keeps_can_play_video_when_another_page_may_play():
     assert ("page", {"type": "news_cmd", "action": "load", "video_id": "vid1"}) in r.log
 
 
+def test_video_stuck_preparing_is_dropped_by_the_tick():
+    r = Rig([vid(1), vid(2)])
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    r.t = 0.0
+    run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))
+    assert r.svc.status == "preparing"
+    r.clear()
+    r.t = 10.0
+    run(r.svc.tick())                      # still within the watchdog time
+    assert r.svc.status == "preparing" and r.log == []
+    r.t = 15.0
+    run(r.svc.tick())                      # no report from the page: give up on it
+    assert r.svc.status == "idle" and r.svc.current is None
+    assert "v1" in r.svc.played
+    assert ("page", {"type": "news_cmd", "action": "pause"}) in r.log
+    assert r.states() == [NEWS_STATUS["idle"]]
+    assert r.changes[-1]["status"] == "idle"
+
+
+def test_video_that_starts_in_time_is_not_dropped():
+    r = Rig([vid(1)])
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    r.t = 0.0
+    run(r.svc.play())
+    r.t = 3.0
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "playing",
+                       "position": 1.0, "duration": 60.0}))
+    r.t = 30.0
+    run(r.svc.tick())
+    assert r.svc.status == "playing" and r.svc.current == vid(1)
+
+
+def test_page_error_for_the_current_video_goes_idle():
+    r = Rig([vid(1), vid(2)])
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    run(r.svc.play())
+    r.clear()
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "error"}))
+    assert r.svc.status == "idle" and r.svc.current is None and "v1" in r.svc.played
+    assert r.states() == [NEWS_STATUS["idle"]]
+
+
 # ---- pages -------------------------------------------------------------------
 
 def test_pages_load_goes_to_the_newest_allowed_page_and_pause_to_all():
