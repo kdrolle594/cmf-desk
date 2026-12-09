@@ -126,6 +126,65 @@ def test_ack_after_push_is_not_a_request():
     assert [c for c, _ in r.sent()] == [Cmd.NEWS_HEADSET, Cmd.NEWS_STATE, Cmd.NEWS_VOLUME]
 
 
+def test_request_after_tick_is_answered_once_tick_is_acked():
+    r = Rig([pod(1)])
+    r.t = 0.0
+    run(r.svc.play())                      # push at t=0
+    r.t = 0.3
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))   # its ack
+    r.t = 5.0
+    run(r.svc.tick())                      # push at t=5
+    r.t = 5.2
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))   # the tick's ack
+    r.clear()
+    r.t = 5.5                              # the user opens News on the watch
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert [c for c, _ in r.sent()] == [Cmd.NEWS_HEADSET, Cmd.NEWS_STATE, Cmd.NEWS_VOLUME]
+
+
+def test_late_acks_do_not_retrigger_replies():
+    r = Rig([pod(1)])
+    r.t = 0.0
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))   # a real request: full reply
+    r.t = 1.5                              # its 90D5's ack, late (slow BLE)
+    r.clear()
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert r.sent() == []
+    run(r.svc.play())                      # pushes at t=1.5
+    for k in range(1, 5):                  # ticks every 5 s, each acked 1.5 s late
+        r.t = 1.5 + 5 * k
+        run(r.svc.tick())
+        r.clear()
+        r.t += 1.5
+        run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+        assert r.sent() == [], f"ack {k} was answered"
+
+
+def test_full_replies_are_rate_limited():
+    r = Rig([pod(1)])
+    r.t = 0.0
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    r.t = 0.2
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))   # ack of the reply's 90D5
+    r.clear()
+    r.t = 1.0                              # another request within 2 s of the last reply
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert r.sent() == []
+    r.t = 2.5
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert [c for c, _ in r.sent()] == [Cmd.NEWS_HEADSET, Cmd.NEWS_STATE, Cmd.NEWS_VOLUME]
+
+
+def test_lost_ack_expires():
+    r = Rig([pod(1)])
+    r.t = 0.0
+    run(r.svc.play())                      # push, its ack never arrives
+    r.clear()
+    r.t = 3.5
+    run(r.svc.on_watch(Cmd.NEWS_REQUEST, b"\x01"))
+    assert [c for c, _ in r.sent()] == [Cmd.NEWS_HEADSET, Cmd.NEWS_STATE, Cmd.NEWS_VOLUME]
+
+
 def test_watch_play_sends_state_before_acting():
     r = Rig([pod(1), pod(2)])
     run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))
