@@ -349,8 +349,10 @@ def test_news_state_is_sent_but_not_logged(monkeypatch):
         await server.broadcast({"type": "battery", "level": 50, "charging": False})
         for _ in range(150):
             await server.broadcast({"type": "news_state", "status": "playing"})
+            await server.broadcast({"type": "news", "cmd": "NEWS_REQUEST", "payload": "01"})
+    monkeypatch.setattr(server, "_news_call", lambda fn, *a: asyncio.sleep(0))
     asyncio.run(go())
-    assert sent.count("news_state") == 150
+    assert sent.count("news_state") == 150 and sent.count("news") == 150
     assert [e["type"] for e in server.event_log] == ["battery"]
 
 

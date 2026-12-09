@@ -21,6 +21,7 @@ log = logging.getLogger("news")
 # The watch acks every 90D5 with an a0d5 that looks just like a News request.
 ACK_EXPIRE = 3.0   # an a0d5 this soon after an unacked 90D5 push is that push's ack
 REPLY_GAP = 2.0    # answer at most one full request per this many seconds
+PAUSE_SETTLE = 1.0       # a page "playing" report this soon after a pause was sent before it
 PREPARE_TIMEOUT = 15.0   # a video the page hasn't reported on by then is dropped
 ACTIVE = ("playing", "preparing")
 
@@ -70,6 +71,7 @@ class NewsService:
         self._unacked = 0              # 90D5 pushes the watch hasn't acked yet
         self._last_reply_at: float | None = None
         self._preparing_since = 0.0
+        self._paused_at: float | None = None
         self._end_tasks: set[asyncio.Task] = set()
         podcast.on_ended = self._podcast_ended
         podcast.on_failed = self._podcast_failed
@@ -177,6 +179,7 @@ class NewsService:
         if self.current.kind == "podcast":
             await self.podcast.pause()
         else:
+            self._paused_at = self._clock()
             await self._page_send({"type": "news_cmd", "action": "pause"})
         if not from_watch:
             self.status = "pause"
@@ -297,6 +300,9 @@ class NewsService:
                 await self._item_ended(self.current)
                 return
             new = {"playing": "playing", "paused": "pause"}.get(state)
+            if (new == "playing" and self.status == "pause" and self._paused_at is not None
+                    and self._clock() - self._paused_at < PAUSE_SETTLE):
+                new = None                 # in flight before the pause reached the page
             if new is not None and new != self.status:
                 self.status = new
                 await self._push_state()

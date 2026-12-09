@@ -441,6 +441,25 @@ def test_page_error_for_the_current_video_goes_idle():
     assert r.states() == [NEWS_STATUS["idle"]]
 
 
+def test_in_flight_playing_report_after_a_pause_is_ignored():
+    r = Rig([vid(1)])
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    run(r.svc.play())
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "playing",
+                       "position": 1.0, "duration": 60.0}))
+    r.t = 200.0
+    run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 0])))   # pause from the watch
+    r.clear()
+    r.t = 200.5                            # sent by the page before the pause reached it
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "playing",
+                       "position": 2.0, "duration": 60.0}))
+    assert r.svc.status == "pause" and r.sent() == []
+    r.t = 202.0                            # later: someone pressed play in the player itself
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "playing",
+                       "position": 3.0, "duration": 60.0}))
+    assert r.svc.status == "playing"
+
+
 # ---- pages -------------------------------------------------------------------
 
 def test_pages_load_goes_to_the_newest_allowed_page_and_pause_to_all():

@@ -34,7 +34,9 @@ event_log: list[dict] = []
 
 
 async def broadcast(event: dict) -> None:
-    if event["type"] != "news_state":   # frequent; pages get it from GET /api/news instead
+    # news_state and the watch's news acks (one per 5 s tick) are frequent; keep them out of
+    # the replay log so a new page still gets recent lines. Pages read GET /api/news.
+    if event["type"] not in ("news_state", "news"):
         event_log.append(event)
         del event_log[:-100]
     syncer.handle_event(event)
