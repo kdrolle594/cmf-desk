@@ -26,6 +26,7 @@ ACTIVE = ("playing", "preparing")
 
 class PodcastBackend(Protocol):
     on_ended: Callable[[], None] | None
+    on_failed: Callable[[], None] | None    # the stream broke after play() returned
 
     async def play(self, url: str) -> None: ...
     async def pause(self) -> None: ...
@@ -69,6 +70,7 @@ class NewsService:
         self._last_reply_at: float | None = None
         self._end_tasks: set[asyncio.Task] = set()
         podcast.on_ended = self._podcast_ended
+        podcast.on_failed = self._podcast_failed
 
     # ---- watch -------------------------------------------------------------
 
@@ -154,13 +156,7 @@ class NewsService:
                 await self._start_current()
                 self._started = True
         except Exception as e:
-            # a broken item: mark it played so it is not retried forever, and go idle
-            log.warning("news: cannot play %s: %s", item.id, e)
-            self.played.add(item.id)
-            self._drop_current()
-            self.status = "idle"
-            await self._push_state()
-            await self._changed()
+            await self._fail(item, e)
             return
         if not from_watch:
             self.status = target
@@ -232,10 +228,39 @@ class NewsService:
 
     # ---- item end ----------------------------------------------------------
 
-    def _podcast_ended(self) -> None:
-        task = asyncio.get_running_loop().create_task(self._item_ended(self.current))
+    def _spawn(self, coro) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
         self._end_tasks.add(task)
         task.add_done_callback(self._end_tasks.discard)
+
+    def _podcast_ended(self) -> None:
+        self._spawn(self._item_ended(self.current))
+
+    def _podcast_failed(self) -> None:
+        self._spawn(self._item_failed(self.current, "the stream failed"))
+
+    async def _item_failed(self, item: Item | None, why) -> None:
+        try:
+            if item is not None and self.current is item:
+                await self._fail(item, why)
+        except Exception:
+            log.exception("news: dropping %s failed", item.id)
+
+    async def _fail(self, item: Item, why) -> None:
+        """A broken item: mark it played so it is not retried forever, and go idle
+        (advancing could run through a whole queue of items failing the same way)."""
+        log.warning("news: cannot play %s: %s", item.id, why)
+        self.played.add(item.id)
+        if self.current is not item:
+            return
+        if item.kind == "podcast":
+            await self.podcast.stop()
+        else:
+            await self._page_send({"type": "news_cmd", "action": "pause"})
+        self._drop_current()
+        self.status = "idle"
+        await self._push_state()
+        await self._changed()
 
     async def _item_ended(self, item: Item | None) -> None:
         """Advance only if the item that ended is still current (ignores stale end signals)."""

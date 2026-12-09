@@ -12,8 +12,10 @@ log = logging.getLogger("podcastplayer")
 class PodcastPlayer:
     def __init__(self) -> None:
         self.on_ended: Callable[[], None] | None = None
+        self.on_failed: Callable[[], None] | None = None
         self._player = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._gen = 0   # bumped by play() and stop(); events from an older source are ignored
 
     def _ensure(self):
         if self._player is None:
@@ -23,22 +25,43 @@ class PodcastPlayer:
             self._player.command_manager.is_enabled = False  # keep out of Windows' media controls
             self._player.volume = 1.0  # master volume sets the loudness
             self._player.add_media_ended(self._media_ended)
+            self._player.add_media_failed(self._media_failed)   # 404, lost network, bad codec
         return self._player
 
-    def _media_ended(self, sender, args) -> None:
-        # Raised on a winrt thread.
-        if self._loop is not None:
-            self._loop.call_soon_threadsafe(self._fire_ended)
+    # MediaEnded / MediaFailed are raised on a winrt thread: note which source they belong
+    # to (the generation now) and hand them to the event loop.
 
-    def _fire_ended(self) -> None:
-        if self.on_ended:
-            self.on_ended()
+    def _media_ended(self, sender, args) -> None:
+        self._post("on_ended", self._gen)
+
+    def _media_failed(self, sender, args) -> None:
+        try:
+            why = args.error_message
+        except Exception:
+            why = ""
+        log.warning("podcast stream failed: %s", why)
+        self._post("on_failed", self._gen)
+
+    def _post(self, kind: str, gen: int) -> None:
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._fire, kind, gen)
+
+    def _fire(self, kind: str, gen: int) -> None:
+        if gen != self._gen:
+            return   # the source it came from has been replaced or stopped since
+        cb = getattr(self, kind)
+        if cb:
+            cb()
 
     async def play(self, url: str) -> None:
         if not is_web_url(url):   # never hand file: or UNC paths to the media loader
             raise ValueError("podcast URLs must be http(s)")
+        self._gen += 1
         if sys.platform != "win32":
             return
+        self._open(url)
+
+    def _open(self, url: str) -> None:
         from winrt.windows.foundation import Uri
         from winrt.windows.media.core import MediaSource
         player = self._ensure()
@@ -54,6 +77,7 @@ class PodcastPlayer:
             self._player.play()
 
     async def stop(self) -> None:
+        self._gen += 1
         if self._player is not None:
             self._player.pause()
             self._player.source = None

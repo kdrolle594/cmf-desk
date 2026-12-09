@@ -19,6 +19,7 @@ class FakePodcast:
     def __init__(self, log):
         self.log = log
         self.on_ended = None
+        self.on_failed = None
         self.pos = 12.0
         self.dur = 300.0
         self.fail_play = False
@@ -346,6 +347,25 @@ def test_start_failure_does_not_leave_playing():
     assert "p1" in r.svc.played
     assert r.states()[-1] == NEWS_STATUS["idle"]
     assert r.changes[-1]["status"] == "idle"
+
+
+def test_podcast_stream_failure_marks_played_and_goes_idle():
+    async def go(r):
+        await r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1]))
+        r.clear()
+        r.podcast.on_failed()              # MediaFailed: 404, dropped connection, bad codec
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    r = Rig([pod(1), pod(2)])
+    run(go(r))
+    assert r.svc.status == "idle" and r.svc.current is None
+    assert "p1" in r.svc.played
+    assert ("podcast.stop",) in r.log
+    assert r.states() == [NEWS_STATUS["idle"]]
+    assert r.changes[-1]["status"] == "idle"
+    run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))   # the watch can carry on
+    assert r.svc.current == pod(2) and r.svc.status == "playing"
 
 
 # ---- refresh ----------------------------------------------------------------
