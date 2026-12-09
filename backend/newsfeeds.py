@@ -1,5 +1,6 @@
 """Feed parsing for Essential News: YouTube Atom feeds, podcast RSS, Shorts check, channel lookup."""
 import asyncio
+import http.client
 import ipaddress
 import re
 import socket
@@ -31,14 +32,25 @@ class Item:
     is_short: bool | None = None
 
 
+# Characters that different URL parsers (urllib, WinRT's Uri, WinINet) treat differently:
+# backslashes, any whitespace, raw control characters. Percent-escapes such as %00 are fine.
+_AMBIGUOUS = re.compile(r"[\\\s\x00-\x1f\x7f-\x9f]")
+
+
 def is_web_url(url: str, https_only: bool = False) -> bool:
-    """True for an absolute http(s) URL with a host (never file:, UNC paths or other schemes)."""
+    """True for an absolute http(s) URL with a host (never file:, UNC paths or other schemes).
+
+    Also strict about syntax, so every parser agrees on the host: no backslash, whitespace,
+    control character or userinfo (user:pass@) anywhere.
+    """
+    if not isinstance(url, str) or _AMBIGUOUS.search(url):
+        return False
     try:
         u = urllib.parse.urlsplit(url)
     except ValueError:
         return False
     schemes = ("https",) if https_only else ("http", "https")
-    return u.scheme.lower() in schemes and bool(u.hostname)
+    return u.scheme.lower() in schemes and bool(u.hostname) and "@" not in u.netloc
 
 
 # ---------- Public-host check (feeds are third-party: keep them off this PC and the LAN) ----------
@@ -180,7 +192,7 @@ def parse_podcast_feed(xml: str, source: str) -> list[Item]:
     items = []
     for e in root.iter("item"):
         enc = e.find("enclosure")
-        url = enc.get("url", "") if enc is not None else ""
+        url = (enc.get("url") or "").strip() if enc is not None else ""
         if not is_public_url(url, resolve=False):   # third-party: no file:/UNC, no local/LAN hosts
             continue
         try:
@@ -213,11 +225,63 @@ def channel_id_from_html(html: str) -> str | None:
 
 
 # ---------- HTTP (blocking; run in a thread) ----------
+def _check_peer(conn: http.client.HTTPConnection) -> None:
+    """Pin to what we checked: the address actually connected to must be public.
+
+    The hostname check resolves DNS once and the connection resolves it again, so a rebinding
+    name could answer public then private; checking the connected socket closes that gap.
+    """
+    if conn._tunnel_host:   # CONNECT through a proxy: the peer is the proxy (see _PinnedHandler)
+        return
+    try:
+        ip = ipaddress.ip_address(str(conn.sock.getpeername()[0]).split("%", 1)[0])
+        ok = is_public_ip(ip)
+    except (OSError, ValueError, AttributeError, IndexError):
+        ok = False
+    if not ok:
+        conn.close()
+        raise ValueError("refusing a connection to this PC or the local network")
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        super().connect()
+        _check_peer(self)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()   # TCP + TLS with the original hostname for SNI and certificate checks
+        _check_peer(self)
+
+
+def _via_proxy(req: urllib.request.Request) -> bool:
+    return req.has_proxy() or bool(req._tunnel_host)
+
+
+# With a system proxy the connection goes to the proxy, which often lives on the LAN or this PC,
+# and the proxy resolves the target itself. There the peer check can't apply: only the hostname
+# check (_check, every hop) protects, and DNS rebinding through the proxy remains possible.
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        cls = http.client.HTTPConnection if _via_proxy(req) else _PinnedHTTPConnection
+        return self.do_open(cls, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        cls = http.client.HTTPSConnection if _via_proxy(req) else _PinnedHTTPSConnection
+        return self.do_open(cls, req, context=self._context)
+
+
 def _web_opener(redirects: urllib.request.HTTPRedirectHandler) -> urllib.request.OpenerDirector:
-    """An opener with only HTTP(S) handlers: no file:, ftp: or data: URLs, even via redirects."""
+    """An opener with only HTTP(S) handlers: no file:, ftp: or data: URLs, even via redirects.
+
+    Direct connections are pinned to public peers (_check_peer).
+    """
     opener = urllib.request.OpenerDirector()
     for h in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(),
-              urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
+              _PinnedHTTPHandler(), _PinnedHTTPSHandler(),
               urllib.request.HTTPDefaultErrorHandler(), redirects,
               urllib.request.HTTPErrorProcessor()):
         opener.add_handler(h)
@@ -230,11 +294,23 @@ def _check(url: str) -> None:
     check_public_url(url)
 
 
+_MAX_HOPS = 10
+
+
 class _PublicRedirect(urllib.request.HTTPRedirectHandler):
-    """Follows redirects only to public http(s) hosts, checked on every hop."""
+    """Follows redirects only to public http(s) hosts, checked on every hop; at most _MAX_HOPS."""
+    max_redirections = _MAX_HOPS
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hops: list[str] = []
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         _check(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            self.hops.append(new.full_url)
+        return new
 
 
 def _fetch_text(url: str) -> str:
@@ -257,6 +333,39 @@ def _head_status(url: str) -> int:
             return r.status
     except urllib.error.HTTPError as e:
         return e.code
+
+
+_NO_HEAD = (403, 405, 501)   # servers (and GET-signed CDN links) that refuse HEAD
+
+
+def _resolve_redirects(url: str) -> list[str]:
+    """Follow url's redirect chain ourselves, checking every hop; returns [url, hop1, ..., final].
+
+    HEAD first; if the server refuses HEAD, a GET for one byte whose body is never read.
+    Raises ValueError on a non-public hop, too many hops, or any HTTP/network failure.
+    """
+    _check(url)
+    for method, extra in (("HEAD", {}), ("GET", {"Range": "bytes=0-0"})):
+        redirects = _PublicRedirect()
+        req = urllib.request.Request(url, headers={**_UA, **extra}, method=method)
+        try:
+            with _web_opener(redirects).open(req, timeout=15) as r:
+                final = r.geturl()   # closing without reading drops the connection
+        except urllib.error.HTTPError as e:
+            e.close()
+            if method == "HEAD" and e.code in _NO_HEAD:
+                continue
+            raise ValueError(f"podcast URL answered HTTP {e.code}") from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            raise ValueError(f"could not reach the podcast URL: {e}") from None
+        _check(final)
+        return [url, *redirects.hops]
+    raise AssertionError("unreachable")
+
+
+def resolve_media_url(url: str) -> str:
+    """The URL url finally redirects to, every hop checked as public (blocking: run in a thread)."""
+    return _resolve_redirects(url)[-1]
 
 
 async def fetch_text(url: str) -> str:

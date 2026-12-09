@@ -178,3 +178,188 @@ def test_podcast_feed_drops_local_enclosures():
     xml = _rss("http://192.168.1.5/a.mp3", "http://127.0.0.1:8765/api/x", "http://localhost/a.mp3",
                "http://[::1]/a.mp3", "http://2130706433/a.mp3", "http://media.example.com/ep.mp3")
     assert [i.url for i in nf.parse_podcast_feed(xml, "P")] == ["http://media.example.com/ep.mp3"]
+
+
+# ---------- Strict URL syntax: nothing two URL parsers could read differently ----------
+@pytest.mark.parametrize("url", [
+    "https://example.com\\@127.0.0.1/a.mp3", "https://example.com\\a.mp3", "https://exa mple.com/a",
+    "https://example.com/a b.mp3", "https://example.com/a\tb", "https://example.com/a\x01",
+    "https://example.com/a\x7f", "https://example.com/a\x85", "https://example.com/a\u3000",
+    " https://example.com/a", "https://user@example.com/a.mp3", "https://u:p@example.com/a",
+    "https://example.com@127.0.0.1/a",
+])
+def test_ambiguous_urls_are_refused(monkeypatch, url):
+    _resolve_to(monkeypatch, "93.184.216.34")
+    assert not nf.is_web_url(url)
+    with pytest.raises(ValueError):
+        nf.check_public_url(url)
+
+
+def test_percent_escapes_are_still_allowed(monkeypatch):
+    _resolve_to(monkeypatch, "93.184.216.34")
+    nf.check_public_url("https://example.com/a%20b%00.mp3?x=1@2")
+
+
+def test_podcast_feed_drops_ambiguous_enclosures():
+    xml = _rss("https://user@example.com/a.mp3", "https://example.com\\a.mp3", "https://example.com/ok.mp3")
+    assert [i.url for i in nf.parse_podcast_feed(xml, "P")] == ["https://example.com/ok.mp3"]
+
+
+# ---------- Pinning: the peer we actually connected to must be public ----------
+import http.client
+import urllib.request as urllib_request
+
+
+class _PeerSock:
+    def __init__(self, ip):
+        self.ip, self.closed = ip, False
+
+    def getpeername(self):
+        return (self.ip, 443, 0, 0) if ":" in self.ip else (self.ip, 443)
+
+    def close(self):
+        self.closed = True
+
+
+def _fake_connect(ip):
+    def connect(self):
+        self.sock = _PeerSock(ip)
+    return connect
+
+
+@pytest.mark.parametrize("cls, base", [("_PinnedHTTPConnection", http.client.HTTPConnection),
+                                       ("_PinnedHTTPSConnection", http.client.HTTPSConnection)])
+def test_pinned_connection_refuses_a_private_peer(monkeypatch, cls, base):
+    monkeypatch.setattr(base, "connect", _fake_connect("10.0.0.5"))
+    conn = getattr(nf, cls)("feeds.example.com")
+    with pytest.raises(ValueError):
+        conn.connect()
+    assert conn.sock is None or conn.sock.closed
+
+
+@pytest.mark.parametrize("ip", ["127.0.0.1", "::1", "::ffff:192.168.1.1", "fe80::1%5"])
+def test_pinned_connection_refuses_local_peers(monkeypatch, ip):
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", _fake_connect(ip))
+    with pytest.raises(ValueError):
+        nf._PinnedHTTPSConnection("feeds.example.com").connect()
+
+
+@pytest.mark.parametrize("cls, base", [("_PinnedHTTPConnection", http.client.HTTPConnection),
+                                       ("_PinnedHTTPSConnection", http.client.HTTPSConnection)])
+def test_pinned_connection_allows_a_public_peer(monkeypatch, cls, base):
+    monkeypatch.setattr(base, "connect", _fake_connect("93.184.216.34"))
+    conn = getattr(nf, cls)("feeds.example.com")
+    conn.connect()
+    assert not conn.sock.closed
+
+
+def test_web_opener_uses_pinned_handlers():
+    opener = nf._web_opener(nf._PublicRedirect())
+    kinds = {type(h) for h in opener.handlers}
+    assert nf._PinnedHTTPHandler in kinds and nf._PinnedHTTPSHandler in kinds
+    assert urllib_request.HTTPHandler not in kinds and urllib_request.HTTPSHandler not in kinds
+
+
+# ---------- Resolving podcast redirect chains (fake connections, no network) ----------
+class _FakeSock:
+    def __init__(self, data):
+        import io
+        self._f = io.BytesIO(data)
+
+    def makefile(self, *a, **k):
+        return self._f
+
+
+def _fake_web(monkeypatch, routes, log):
+    """routes: {(method, 'host/path'): (status, {headers})}; log collects (method, url, headers)."""
+    class Conn:
+        def __init__(self, host, timeout=None, **kw):
+            self.host, self.sock = host, None
+
+        def set_debuglevel(self, *a):
+            pass
+
+        def set_tunnel(self, *a, **k):
+            pass
+
+        def request(self, method, selector, body=None, headers=None, **kw):
+            self.method, self.key = method, self.host + selector
+            log.append((method, self.key, dict(headers or {})))
+
+        def getresponse(self):
+            status, headers = routes.get((self.method, self.key), (404, {}))
+            raw = f"HTTP/1.1 {status} X\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+            raw += "Content-Length: 0\r\n\r\n"
+            r = http.client.HTTPResponse(_FakeSock(raw.encode()), method=self.method)
+            r.begin()
+            return r
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(nf, "_PinnedHTTPConnection", Conn)
+    monkeypatch.setattr(nf, "_PinnedHTTPSConnection", Conn)
+
+
+def test_resolve_follows_public_redirects_to_the_final_url(monkeypatch):
+    _resolve_to(monkeypatch, "93.184.216.34")
+    log = []
+    _fake_web(monkeypatch, {
+        ("HEAD", "pfx.example/e/media.example/ep.mp3"): (302, {"Location": "https://media.example/ep.mp3"}),
+        ("HEAD", "media.example/ep.mp3"): (301, {"Location": "https://cdn.example/x/ep.mp3?t=1"}),
+        ("HEAD", "cdn.example/x/ep.mp3?t=1"): (200, {}),
+    }, log)
+    chain = nf._resolve_redirects("https://pfx.example/e/media.example/ep.mp3")
+    assert chain == ["https://pfx.example/e/media.example/ep.mp3", "https://media.example/ep.mp3",
+                     "https://cdn.example/x/ep.mp3?t=1"]
+    assert nf.resolve_media_url("https://pfx.example/e/media.example/ep.mp3") == "https://cdn.example/x/ep.mp3?t=1"
+    assert all(m == "HEAD" for m, _, _ in log)
+
+
+def test_resolve_refuses_a_redirect_to_this_pc(monkeypatch):
+    _resolve_to(monkeypatch, "93.184.216.34")
+    log = []
+    _fake_web(monkeypatch, {("HEAD", "pfx.example/ep.mp3"): (302, {"Location": "http://127.0.0.1:8765/api/x"})}, log)
+    with pytest.raises(ValueError):
+        nf.resolve_media_url("https://pfx.example/ep.mp3")
+    assert [k for _, k, _ in log] == ["pfx.example/ep.mp3"]
+
+
+def test_resolve_falls_back_to_a_ranged_get_when_head_is_refused(monkeypatch):
+    _resolve_to(monkeypatch, "93.184.216.34")
+    log = []
+    _fake_web(monkeypatch, {
+        ("HEAD", "pfx.example/ep.mp3"): (405, {}),
+        ("GET", "pfx.example/ep.mp3"): (302, {"Location": "https://cdn.example/ep.mp3"}),
+        ("GET", "cdn.example/ep.mp3"): (206, {"Content-Range": "bytes 0-0/1000"}),
+    }, log)
+    assert nf.resolve_media_url("https://pfx.example/ep.mp3") == "https://cdn.example/ep.mp3"
+    gets = [h for m, _, h in log if m == "GET"]
+    assert len(gets) == 2 and all(h.get("Range") == "bytes=0-0" for h in gets)
+
+
+def test_resolve_refuses_more_than_ten_hops(monkeypatch):
+    _resolve_to(monkeypatch, "93.184.216.34")
+    routes = {("HEAD", f"r.example/{n}"): (302, {"Location": f"https://r.example/{n + 1}"}) for n in range(11)}
+    routes[("HEAD", "r.example/11")] = (200, {})
+    _fake_web(monkeypatch, routes, [])
+    with pytest.raises(ValueError):
+        nf.resolve_media_url("https://r.example/0")
+    del routes[("HEAD", "r.example/10")]
+    routes[("HEAD", "r.example/10")] = (200, {})
+    assert nf.resolve_media_url("https://r.example/0") == "https://r.example/10"
+
+
+def test_resolve_reports_http_errors_as_value_error(monkeypatch):
+    _resolve_to(monkeypatch, "93.184.216.34")
+    _fake_web(monkeypatch, {}, [])   # everything 404s
+    with pytest.raises(ValueError):
+        nf.resolve_media_url("https://pfx.example/ep.mp3")
+
+
+def test_resolve_checks_the_first_url(monkeypatch):
+    _resolve_to(monkeypatch, "10.0.0.1")
+    _fake_web(monkeypatch, {}, [])
+    monkeypatch.setattr(nf, "_web_opener", lambda *a: pytest.fail("opened a non-public URL"))
+    with pytest.raises(ValueError):
+        nf.resolve_media_url("https://pfx.example/ep.mp3")

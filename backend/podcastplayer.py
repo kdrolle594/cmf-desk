@@ -4,9 +4,15 @@ import logging
 import sys
 from typing import Callable
 
-from .newsfeeds import check_public_url, is_web_url
+from .newsfeeds import is_public_host, is_web_url, resolve_media_url
 
 log = logging.getLogger("podcastplayer")
+
+
+def _check_uri(uri) -> None:
+    """Raise ValueError unless a WinRT Uri is http(s) to a public host. Resolves DNS."""
+    if (uri.scheme_name or "").lower() not in ("http", "https") or not is_public_host(uri.host):
+        raise ValueError("refusing a URL that points at this PC or the local network")
 
 
 class PodcastPlayer:
@@ -54,26 +60,49 @@ class PodcastPlayer:
             cb()
 
     async def play(self, url: str) -> None:
+        """Play url, refusing anything that reaches this PC or the local network.
+
+        MediaPlayer follows redirects by itself, unchecked, so the chain is resolved first
+        (every hop checked as public) and MediaPlayer is handed the final URL. Residual risks:
+        if the server answers MediaPlayer differently (another redirect from the final URL),
+        MediaPlayer follows it unchecked; and MediaPlayer resolves DNS itself, so its connection
+        can't be pinned to the checked address without proxying the stream through us.
+        """
         if not is_web_url(url):   # never hand file: or UNC paths to the media loader
             raise ValueError("podcast URLs must be http(s)")
         self._gen += 1   # the current source is being replaced: its events are stale from here
         gen = self._gen
         try:
-            await asyncio.to_thread(check_public_url, url)   # no local/LAN hosts (resolves DNS)
+            final = await asyncio.to_thread(resolve_media_url, url)   # every hop public (network)
+            if not is_web_url(final):
+                raise ValueError("podcast URL redirects to a URL that isn't plain http(s)")
+            if gen != self._gen:
+                return   # stopped or replaced while the redirects were followed
+            if sys.platform != "win32":
+                return
+            uri = self._uri(final)
+            # Check the host as WinRT parsed it, since that's what MediaPlayer fetches.
+            await asyncio.to_thread(_check_uri, uri)
         except ValueError:
-            await self.stop()   # don't leave the old source playing with its events ignored
+            if gen == self._gen:
+                await self.stop()   # don't leave the old source playing with its events ignored
             raise
         if gen != self._gen:
             return   # stopped or replaced while the host was checked
-        if sys.platform != "win32":
-            return
-        self._open(url)
+        self._open(uri)
 
-    def _open(self, url: str) -> None:
+    @staticmethod
+    def _uri(url: str):
         from winrt.windows.foundation import Uri
+        try:
+            return Uri(url)
+        except Exception as e:   # winrt raises OSError for a malformed URI
+            raise ValueError(f"not a valid podcast URL: {e}") from None
+
+    def _open(self, uri) -> None:
         from winrt.windows.media.core import MediaSource
         player = self._ensure()
-        player.source = MediaSource.create_from_uri(Uri(url))
+        player.source = MediaSource.create_from_uri(uri)   # the same Uri that was checked
         player.play()
 
     async def pause(self) -> None:
