@@ -100,7 +100,7 @@ function getPlayer(videoId) {
           onReady: (e) => { player = e.target; resolve(player); },
           onStateChange: (e) => onYtState(e.data),
           onError: () => {   // unplayable here (removed, embedding off): let the backend move on
-            if (curVideo) send({ type: "news_video", state: "ended", position: 0, duration: 0 });
+            if (curVideo) send({ type: "news_video", video_id: curVideo, state: "ended", position: 0, duration: 0 });
           },
         },
       });
@@ -113,7 +113,8 @@ function getPlayer(videoId) {
 function reportVideo(name) {
   // Ignore the previous video's last events while a newly loaded one starts.
   if (!player || !curVideo || player.getVideoData()?.video_id !== curVideo) return;
-  send({ type: "news_video", state: name, position: player.getCurrentTime(), duration: player.getDuration() });
+  send({ type: "news_video", video_id: curVideo, state: name,
+    position: player.getCurrentTime(), duration: player.getDuration() });
 }
 
 function onYtState(code) {

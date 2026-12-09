@@ -132,9 +132,12 @@ async def _news_send(cmd: Cmd, payload: bytes) -> None:
         await watch.send(cmd, payload)
 
 
+news_pages = news.NewsPages()
+
+
 async def _news_page_send(msg: dict) -> None:
     """Commands for the page's YouTube player. No page open is fine: nothing to do."""
-    for sock in list(clients):
+    for sock in news_pages.targets(msg, list(clients)):
         try:
             await sock.send_json(msg)
         except Exception:
@@ -601,19 +604,36 @@ async def ws(sock: WebSocket):
         await sock.send_json(e)
     try:
         while True:
-            await _on_page_message(await sock.receive_text())
+            await _on_page_message(sock, await sock.receive_text())
     except WebSocketDisconnect:
+        pass
+    finally:
         clients.discard(sock)
-        if not clients:
-            await _news_call(news_svc.on_page_gone)
+        await _news_page_closed(sock)
 
 
-async def _on_page_message(text: str) -> None:
+async def _news_pages_changed(player_lost: bool) -> None:
+    if player_lost:
+        await _news_call(news_svc.on_page_gone, news_pages.can_play_video)
+    else:
+        await _news_call(news_svc.on_page, {"type": "news_page",
+                                            "can_play_video": news_pages.can_play_video})
+
+
+async def _news_page_closed(sock) -> None:
+    await _news_pages_changed(news_pages.remove(sock))
+
+
+async def _on_page_message(sock, text: str) -> None:
     try:
         msg = json.loads(text)
-    except ValueError:
+    except Exception:   # not JSON, or nested deep enough to raise RecursionError
         return
-    if isinstance(msg, dict) and msg.get("type") in ("news_page", "news_video"):
+    if not isinstance(msg, dict):
+        return
+    if msg.get("type") == "news_page":
+        await _news_pages_changed(news_pages.report(sock, bool(msg.get("can_play_video"))))
+    elif msg.get("type") == "news_video" and sock is news_pages.player:
         await _news_call(news_svc.on_page, msg)
 
 

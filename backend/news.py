@@ -278,7 +278,10 @@ class NewsService:
             self.can_play_video = bool(msg.get("can_play_video"))
             await self._changed()
         elif kind == "news_video":
-            if self.current is None or self.current.kind != "youtube":
+            # Only reports about the current video count: a late "ended" from before a Next,
+            # or one from another window, must not skip the item playing now.
+            if (self.current is None or self.current.kind != "youtube"
+                    or msg.get("video_id") != self.current.url):
                 return
             self._video_pos = float(msg.get("position") or 0)
             self._video_dur = float(msg.get("duration") or 0) or None
@@ -292,8 +295,10 @@ class NewsService:
                 await self._push_state()
             await self._changed()
 
-    async def on_page_gone(self) -> None:
-        self.can_play_video = False
+    async def on_page_gone(self, can_play_video: bool = False) -> None:
+        """The page holding the video player went away. can_play_video: whether another
+        open page may still play video."""
+        self.can_play_video = can_play_video
         if self.current is not None and self.current.kind == "youtube":
             self._started = False   # the next page has nothing loaded: play must load again
             if self.status in ACTIVE:
@@ -330,6 +335,47 @@ class NewsService:
             "queue": [dataclasses.asdict(i) for i in self.queue[:20]],
             "can_play_video": self.can_play_video,
         }
+
+
+class NewsPages:
+    """The open pages: which may play video (sound unlocked by a click) and which one holds
+    the player. load/play go to that one page only, so two windows never both play; pause
+    goes to every page. Sockets are opaque here."""
+
+    def __init__(self) -> None:
+        self._allowed: dict = {}    # sockets that may play video, most recently allowed last
+        self.player = None          # the socket the current video was loaded into
+
+    @property
+    def can_play_video(self) -> bool:
+        return bool(self._allowed)
+
+    def report(self, sock, can_play: bool) -> bool:
+        """A page reported its sound permission. True when that took away the player page."""
+        if can_play:
+            self._allowed.setdefault(sock, None)
+            return False
+        self._allowed.pop(sock, None)
+        return self._lose(sock)
+
+    def remove(self, sock) -> bool:
+        """A page closed. True when it held the player."""
+        self._allowed.pop(sock, None)
+        return self._lose(sock)
+
+    def _lose(self, sock) -> bool:
+        if self.player is not None and sock is self.player:
+            self.player = None
+            return True
+        return False
+
+    def targets(self, msg: dict, socks) -> list:
+        action = msg.get("action")
+        if action == "load":
+            self.player = next(reversed(self._allowed), None)
+        if action in ("load", "play"):
+            return [self.player] if self.player is not None else []
+        return list(socks)
 
 
 # ---- feeds -----------------------------------------------------------------

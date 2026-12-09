@@ -227,16 +227,66 @@ def test_news_page_messages_reach_the_service(c, monkeypatch):
     async def on_page(msg):
         got.append(msg)
 
-    async def gone():
-        got.append("gone")
+    async def gone(can_play_video=False):
+        got.append(("gone", can_play_video))
     monkeypatch.setattr(server.news_svc, "on_page", on_page)
     monkeypatch.setattr(server.news_svc, "on_page_gone", gone)
+    monkeypatch.setattr(server, "news_pages", server.news.NewsPages())
     with c.websocket_connect("/ws", headers={"Origin": BASE, "Host": "127.0.0.1:8765"}) as ws:
         ws.receive_json()
         ws.send_text('{"type": "news_page", "can_play_video": true}')
         ws.send_text("not json")
+        ws.send_text("[" * 100000)            # RecursionError in json.loads
         ws.send_text('{"type": "other"}')
-    assert got == [{"type": "news_page", "can_play_video": True}, "gone"]
+        ws.send_text('{"type": "news_page", "can_play_video": true}')
+    # the socket closing updates the aggregate permission (it never held the player)
+    assert got == [{"type": "news_page", "can_play_video": True}] * 2 + [
+        {"type": "news_page", "can_play_video": False}]
+    assert not server.clients
+
+
+class FakeSock:
+    def __init__(self, name, log):
+        self.name, self.log = name, log
+
+    async def send_json(self, e):
+        self.log.append((self.name, e))
+
+
+def test_news_commands_go_to_one_page_and_only_its_reports_count(monkeypatch):
+    import asyncio
+    sent, got = [], []
+    a, b = FakeSock("a", sent), FakeSock("b", sent)
+    monkeypatch.setattr(server, "clients", {a, b})
+    monkeypatch.setattr(server, "news_pages", server.news.NewsPages())
+
+    async def on_page(msg):
+        got.append(msg)
+
+    async def gone(can_play_video=False):
+        got.append(("gone", can_play_video))
+    monkeypatch.setattr(server.news_svc, "on_page", on_page)
+    monkeypatch.setattr(server.news_svc, "on_page_gone", gone)
+    video = '{"type": "news_video", "video_id": "v", "state": "ended"}'
+
+    async def go():
+        await server._on_page_message(a, '{"type": "news_page", "can_play_video": true}')
+        await server._on_page_message(b, '{"type": "news_page", "can_play_video": true}')
+        await server._news_page_send({"type": "news_cmd", "action": "load", "video_id": "v"})
+        await server._news_page_send({"type": "news_cmd", "action": "play"})
+        await server._news_page_send({"type": "news_cmd", "action": "pause"})
+        got.clear()
+        await server._on_page_message(a, video)          # a has no player: ignored
+        await server._on_page_message(b, video)
+        await server._news_page_closed(a)
+        await server._news_page_closed(b)                # the player page went away
+    asyncio.run(go())
+    acts = [(n, e["action"]) for n, e in sent]
+    assert acts[:2] == [("b", "load"), ("b", "play")]       # newest allowed page only
+    assert sorted(acts[2:]) == [("a", "pause"), ("b", "pause")]   # pause goes to all
+    assert got == [{"type": "news_video", "video_id": "v", "state": "ended"},
+                   {"type": "news_page", "can_play_video": True},
+                   ("gone", False)]
 
 
 def test_watch_emits_news_events():

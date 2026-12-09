@@ -224,8 +224,8 @@ def test_video_item_goes_to_page_when_allowed():
     assert r.svc.status == "preparing"
     assert r.states() == [NEWS_STATUS["preparing"]]
     r.clear()
-    run(r.svc.on_page({"type": "news_video", "state": "playing", "position": 3.0,
-                       "duration": 61.0}))
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "playing",
+                       "position": 3.0, "duration": 61.0}))
     assert r.svc.status == "playing"
     assert r.sent() == [(Cmd.NEWS_STATE, bytes([1, NEWS_STATUS["playing"], 0, 61, 0, 3, 0, 0]))]
     st = r.svc.state()
@@ -255,8 +255,8 @@ def test_item_end_marks_played_and_advances():
     r = Rig([vid(1), pod(1)])
     run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
     run(r.svc.play())
-    run(r.svc.on_page({"type": "news_video", "state": "ended", "position": 60.0,
-                       "duration": 60.0}))
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "ended",
+                       "position": 60.0, "duration": 60.0}))
     assert "v1" in r.svc.played and r.svc.current == pod(1)
     assert r.svc.queue == [vid(1), pod(1)]   # queue is not mutated
 
@@ -271,8 +271,8 @@ def test_page_gone_while_playing_video_pauses():
     r = Rig([vid(1)])
     run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
     run(r.svc.play())
-    run(r.svc.on_page({"type": "news_video", "state": "playing", "position": 1.0,
-                       "duration": 60.0}))
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "playing",
+                       "position": 1.0, "duration": 60.0}))
     r.clear()
     run(r.svc.on_page_gone())
     assert r.svc.status == "pause" and r.svc.can_play_video is False
@@ -313,8 +313,8 @@ def test_play_after_page_reload_loads_the_video_again():
     r = Rig([vid(1)])
     run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
     run(r.svc.play())
-    run(r.svc.on_page({"type": "news_video", "state": "playing", "position": 5.0,
-                       "duration": 60.0}))
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "playing",
+                       "position": 5.0, "duration": 60.0}))
     run(r.svc.on_page_gone())
     run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
     r.clear()
@@ -366,6 +366,63 @@ def test_podcast_stream_failure_marks_played_and_goes_idle():
     assert r.changes[-1]["status"] == "idle"
     run(r.svc.on_watch(Cmd.NEWS_CONTROL, bytes([1, 1, 1])))   # the watch can carry on
     assert r.svc.current == pod(2) and r.svc.status == "playing"
+
+
+def test_video_reports_for_another_video_are_ignored():
+    r = Rig([vid(1), vid(2), vid(3)])
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    run(r.svc.play())
+    run(r.svc.next())                      # vid2 is loading now
+    assert r.svc.current == vid(2)
+    r.clear()
+    # a late "ended" for vid1 (or one from a second window) must not skip vid2
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid1", "state": "ended",
+                       "position": 60.0, "duration": 60.0}))
+    run(r.svc.on_page({"type": "news_video", "state": "ended", "position": 60.0,
+                       "duration": 60.0}))   # no id at all
+    assert r.svc.current == vid(2) and r.svc.played == {"v1"}
+    assert r.log == []
+    run(r.svc.on_page({"type": "news_video", "video_id": "vid2", "state": "playing",
+                       "position": 1.0, "duration": 30.0}))
+    assert r.svc.status == "playing"
+
+
+def test_page_gone_keeps_can_play_video_when_another_page_may_play():
+    r = Rig([vid(1)])
+    run(r.svc.on_page({"type": "news_page", "can_play_video": True}))
+    run(r.svc.play())
+    run(r.svc.on_page_gone(can_play_video=True))
+    assert r.svc.status == "pause"
+    assert r.svc.can_play_video is True
+    r.clear()
+    run(r.svc.play())                      # reloads in the remaining page
+    assert ("page", {"type": "news_cmd", "action": "load", "video_id": "vid1"}) in r.log
+
+
+# ---- pages -------------------------------------------------------------------
+
+def test_pages_load_goes_to_the_newest_allowed_page_and_pause_to_all():
+    from backend.news import NewsPages
+    pages, a, b, c = NewsPages(), "A", "B", "C"
+    assert pages.can_play_video is False
+    assert pages.targets({"action": "load"}, [a, b, c]) == []
+    assert pages.report(a, True) is False
+    assert pages.report(b, True) is False
+    assert pages.report(c, False) is False
+    assert pages.can_play_video is True
+    assert pages.targets({"action": "load"}, [a, b, c]) == [b]
+    assert pages.player == b
+    assert pages.targets({"action": "play"}, [a, b, c]) == [b]
+    assert pages.targets({"action": "pause"}, [a, b, c]) == [a, b, c]
+    assert pages.report(a, True) is False          # a re-report doesn't move the player
+    assert pages.targets({"action": "play"}, [a, b, c]) == [b]
+    assert pages.remove(c) is False                # a page without the player closing
+    assert pages.remove(b) is True                 # the player page closing
+    assert pages.player is None and pages.can_play_video is True
+    assert pages.targets({"action": "play"}, [a]) == []
+    assert pages.targets({"action": "load"}, [a]) == [a]
+    assert pages.report(a, False) is True          # the player page losing sound permission
+    assert pages.can_play_video is False
 
 
 # ---- refresh ----------------------------------------------------------------
