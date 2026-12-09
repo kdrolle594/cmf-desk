@@ -244,6 +244,9 @@ class Watch:
             if btn:
                 await self._emit("music_button", button=btn)
 
+        elif cmd in (Cmd.NEWS_REQUEST, Cmd.NEWS_CONTROL, Cmd.NEWS_HEADSET_ACK):
+            await self._emit("news", cmd=cmd.name, payload=p.hex())
+
         else:
             await self._emit("raw", cmd=cmd.name if cmd else None,
                              codes=[f"{codes[0]:04x}", f"{codes[1]:04x}"], payload=p.hex())

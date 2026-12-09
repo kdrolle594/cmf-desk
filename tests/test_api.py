@@ -140,3 +140,112 @@ def test_none_is_not_signed(c, monkeypatch, tmp_path):
     monkeypatch.setattr(server, "KEY_FILE", tmp_path / "approval.key")
     body = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls", "nonce": "n1"}).json()
     assert body["decision"] == "none" and "proof" not in body
+
+
+# ---- Essential News ----------------------------------------------------------
+
+@pytest.fixture
+def cfg_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(server.config, "DIR", tmp_path)
+    monkeypatch.setattr(server.config, "FILE", tmp_path / "config.json")
+    return tmp_path / "config.json"
+
+
+def test_get_news_returns_state_and_sources(c, cfg_file):
+    body = c.get("/api/news").json()
+    assert body["state"]["status"] == "idle"
+    assert {p["name"] for p in body["sources"]["podcasts"]} == {"NPR News Now", "BBC Global News Podcast"}
+    assert all(y["channel_id"].startswith("UC") and y["mode"] == "shorts"
+               for y in body["sources"]["youtube"])
+    assert body["errors"] == {}
+
+
+def test_post_sources_resolves_channel_url(c, cfg_file, monkeypatch):
+    fetched = []
+
+    async def fetch(url):
+        fetched.append(url)
+        return '<html>"channelId":"UCabc123"</html>'
+    monkeypatch.setattr(server.newsfeeds, "fetch_text", fetch)
+    r = c.post("/api/news/sources", json={
+        "podcasts": [{"name": "NPR", "url": "https://npr/feed"}],
+        "youtube": [{"name": "Chan", "url": "https://www.youtube.com/@Chan", "mode": "full"},
+                    {"name": "Known", "channel_id": "UCknown", "mode": "mixed"}],
+        "max_age_hours": 12})
+    assert r.status_code == 200
+    assert fetched == ["https://www.youtube.com/@Chan"]
+    news = server.config.load()["news"]
+    assert news["youtube"] == [{"name": "Chan", "channel_id": "UCabc123", "mode": "full"},
+                               {"name": "Known", "channel_id": "UCknown", "mode": "mixed"}]
+    assert news["podcasts"] == [{"name": "NPR", "url": "https://npr/feed"}]
+    assert news["max_age_hours"] == 12
+    assert c.get("/api/news").json()["sources"] == news
+
+
+def test_post_sources_unknown_channel_is_400(c, cfg_file, monkeypatch):
+    async def fetch(url):
+        return "<html>no channel here</html>"
+    monkeypatch.setattr(server.newsfeeds, "fetch_text", fetch)
+    r = c.post("/api/news/sources", json={
+        "podcasts": [], "youtube": [{"name": "X", "url": "https://www.youtube.com/@nope"}],
+        "max_age_hours": 24})
+    assert r.status_code == 400
+    assert "https://www.youtube.com/@nope" in r.json()["detail"]
+    assert not cfg_file.exists()
+
+
+def test_control_play_calls_service(c, monkeypatch):
+    calls = []
+
+    async def play():
+        calls.append("play")
+    monkeypatch.setattr(server.news_svc, "play", play)
+    r = c.post("/api/news/control", json={"action": "play"})
+    assert r.status_code == 200 and calls == ["play"]
+    assert c.post("/api/news/control", json={"action": "rewind"}).status_code == 422
+
+
+def test_news_events_reach_the_service(monkeypatch):
+    import asyncio
+    got = []
+
+    async def on_watch(cmd, p):
+        got.append((cmd, p))
+    monkeypatch.setattr(server.news_svc, "on_watch", on_watch)
+
+    async def go():
+        await server.broadcast({"type": "news", "cmd": "NEWS_CONTROL", "payload": "010101"})
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    asyncio.run(go())
+    assert got == [(server.Cmd.NEWS_CONTROL, bytes([1, 1, 1]))]
+
+
+def test_news_page_messages_reach_the_service(c, monkeypatch):
+    got = []
+
+    async def on_page(msg):
+        got.append(msg)
+
+    async def gone():
+        got.append("gone")
+    monkeypatch.setattr(server.news_svc, "on_page", on_page)
+    monkeypatch.setattr(server.news_svc, "on_page_gone", gone)
+    with c.websocket_connect("/ws", headers={"Origin": BASE, "Host": "127.0.0.1:8765"}) as ws:
+        ws.receive_json()
+        ws.send_text('{"type": "news_page", "can_play_video": true}')
+        ws.send_text("not json")
+        ws.send_text('{"type": "other"}')
+    assert got == [{"type": "news_page", "can_play_video": True}, "gone"]
+
+
+def test_watch_emits_news_events():
+    import asyncio
+    from backend.watch import Watch
+    events = []
+
+    async def on_event(e):
+        events.append(e)
+    w = Watch(on_event)
+    asyncio.run(w._handle(server.Cmd.NEWS_REQUEST, b"\x01", server.Cmd.NEWS_REQUEST.value))
+    assert events == [{"type": "news", "cmd": "NEWS_REQUEST", "payload": "01"}]

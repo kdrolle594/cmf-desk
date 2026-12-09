@@ -52,6 +52,22 @@ async def step_volume(delta: int) -> None:
     await asyncio.get_running_loop().run_in_executor(_com_thread, _step_volume, delta)
 
 
+def _set_volume(level: int) -> None:
+    from pycaw.pycaw import AudioUtilities
+    level = min(VOLUME_MAX, max(0, int(level)))
+    AudioUtilities.GetSpeakers().EndpointVolume.SetMasterVolumeLevelScalar(level / VOLUME_MAX, None)
+
+
+async def get_volume() -> int:
+    """The PC master volume on the watch's 0..VOLUME_MAX scale."""
+    return await asyncio.get_running_loop().run_in_executor(_com_thread, _read_volume)
+
+
+async def set_volume(level: int) -> None:
+    """Sets the PC master volume to a watch level (0..VOLUME_MAX)."""
+    await asyncio.get_running_loop().run_in_executor(_com_thread, _set_volume, level)
+
+
 async def _volume() -> int:
     try:
         return await asyncio.get_running_loop().run_in_executor(_com_thread, _read_volume)

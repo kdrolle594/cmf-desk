@@ -10,8 +10,9 @@ import logging
 import time
 from typing import Awaitable, Callable, Protocol
 
-from backend.newsfeeds import Item
-from backend.newsqueue import next_playable
+from backend.newsfeeds import (YT_FEED, Item, fetch_text, head_status, parse_podcast_feed,
+                               parse_youtube_feed)
+from backend.newsqueue import build_queue, next_playable
 from backend.protocol import (NEWS_STATUS, Cmd, news_headset_payload, news_state_payload,
                               news_volume_payload, parse_news_control)
 
@@ -291,3 +292,58 @@ class NewsService:
             "queue": [dataclasses.asdict(i) for i in self.queue[:20]],
             "can_play_video": self.can_play_video,
         }
+
+
+# ---- feeds -----------------------------------------------------------------
+
+SHORTS_URL = "https://www.youtube.com/shorts/{}"
+_shorts_cache: dict[str, bool] = {}   # video id -> is a Short; kept across refreshes
+
+
+async def _is_short(video_id: str, head, cache: dict[str, bool]) -> bool | None:
+    """Like newsfeeds.is_short with an async check; None (and nothing cached) when it fails."""
+    if video_id not in cache:
+        try:
+            cache[video_id] = await head(SHORTS_URL.format(video_id)) == 200
+        except Exception as e:
+            log.debug("news: Shorts check for %s failed: %s", video_id, e)
+            return None
+    return cache[video_id]
+
+
+async def _load(kind: str, src: dict, fetch, head, cache: dict[str, bool],
+                oldest: float) -> list[Item]:
+    if kind == "podcast":
+        return parse_podcast_feed(await fetch(src["url"]), src["name"])
+    items = parse_youtube_feed(await fetch(YT_FEED.format(src["channel_id"])), src["name"])
+    if src.get("mode", "mixed") not in ("shorts", "full"):
+        return items
+    # Only recent videos can be queued, so only they need the (one request per video) check.
+    return [dataclasses.replace(i, is_short=await _is_short(i.url, head, cache))
+            if i.published >= oldest else i for i in items]
+
+
+async def refresh(svc: NewsService, cfg: dict, fetch=fetch_text, head=head_status,
+                  now: float | None = None,
+                  shorts_cache: dict[str, bool] | None = None) -> dict[str, str]:
+    """Re-reads every source in cfg["news"] and rebuilds svc.queue. Returns {source: error}."""
+    news = cfg["news"]
+    now = time.time() if now is None else now
+    max_age = news.get("max_age_hours", 24)
+    cache = _shorts_cache if shorts_cache is None else shorts_cache
+    sources = ([("podcast", s) for s in news.get("podcasts", [])]
+               + [("youtube", s) for s in news.get("youtube", [])])
+    results = await asyncio.gather(
+        *(_load(kind, src, fetch, head, cache, now - max_age * 3600) for kind, src in sources),
+        return_exceptions=True)
+    by_source, errors = {}, {}
+    for (_, src), res in zip(sources, results):
+        if isinstance(res, Exception):
+            errors[src["name"]] = str(res) or type(res).__name__
+        elif isinstance(res, BaseException):   # cancelled: don't swallow it
+            raise res
+        else:
+            by_source[src["name"]] = res
+    modes = {s["name"]: s.get("mode", "mixed") for s in news.get("youtube", [])}
+    svc.queue = build_queue(by_source, modes, svc.played, now, max_age)
+    return errors

@@ -287,3 +287,67 @@ def test_start_failure_does_not_leave_playing():
     assert "p1" in r.svc.played
     assert r.states()[-1] == NEWS_STATUS["idle"]
     assert r.changes[-1]["status"] == "idle"
+
+
+# ---- refresh ----------------------------------------------------------------
+
+YT_XML = """<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">
+<entry><yt:videoId>{vid}</yt:videoId><title>{title}</title><published>{ts}</published></entry>
+</feed>"""
+POD_XML = """<rss><channel><item><title>Ep</title><guid>g1</guid>
+<pubDate>Tue, 08 Dec 2026 10:00:00 GMT</pubDate><enclosure url="https://x/ep.mp3"/></item>
+</channel></rss>"""
+NOW = 1796727600.0   # 2026-12-08 11:00:00 UTC
+
+
+def news_cfg(**youtube_modes):
+    return {"news": {"podcasts": [{"name": "NPR", "url": "https://npr/feed"}],
+                     "youtube": [{"name": n, "channel_id": f"UC{n}", "mode": m}
+                                 for n, m in youtube_modes.items()],
+                     "max_age_hours": 24, "played": []}}
+
+
+def test_refresh_keeps_other_sources_when_one_fails():
+    from backend import news
+
+    async def fetch(url):
+        if "UCBad" in url:
+            raise TimeoutError("timed out")
+        return YT_XML.format(vid="a1", title="Mixed vid", ts="2026-12-08T09:00:00+00:00") \
+            if "UCGood" in url else POD_XML
+
+    async def head(url):
+        raise AssertionError("mixed mode never checks Shorts")
+
+    r = Rig()
+    errors = run(news.refresh(r.svc, news_cfg(Good="mixed", Bad="mixed"),
+                              fetch=fetch, head=head, now=NOW))
+    assert errors == {"Bad": "timed out"}
+    assert {i.source for i in r.svc.queue} == {"NPR", "Good"}
+
+
+def test_refresh_checks_shorts_once_and_survives_head_errors():
+    from backend import news
+    calls = []
+
+    async def fetch(url):
+        return YT_XML.format(vid="s1", title="Short", ts="2026-12-08T09:00:00+00:00") \
+            if "UCCnn" in url else YT_XML.format(vid="e1", title="Err", ts="2026-12-08T09:00:00+00:00") \
+            if "UCErr" in url else POD_XML
+
+    async def head(url):
+        calls.append(url)
+        if url.endswith("e1"):
+            raise OSError("reset")
+        return 200
+
+    r = Rig()
+    cache: dict = {}
+    run(news.refresh(r.svc, news_cfg(Cnn="shorts", Err="shorts"), fetch=fetch, head=head,
+                     now=NOW, shorts_cache=cache))
+    assert [i.id for i in r.svc.queue if i.kind == "youtube"] == ["yt:s1"]
+    assert cache == {"s1": True}          # the failed check is not cached
+    run(news.refresh(r.svc, news_cfg(Cnn="shorts", Err="shorts"), fetch=fetch, head=head,
+                     now=NOW, shorts_cache=cache))
+    assert calls.count("https://www.youtube.com/shorts/s1") == 1
+    assert calls.count("https://www.youtube.com/shorts/e1") == 2

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -12,13 +13,17 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from typing import Literal
+
 from pydantic import BaseModel
 
 import time
 
-from . import config, insights, media, notifications, nowplaying, pcactivity, weather
+from . import config, insights, media, news, newsfeeds, notifications, nowplaying, pcactivity, weather
 from .approvals import Approvals, load_key, sign
 from .healthdb import HealthDB
+from .podcastplayer import PodcastPlayer
+from .protocol import Cmd
 from .sync import Syncer
 from .watch import Watch
 
@@ -38,6 +43,8 @@ async def broadcast(event: dict) -> None:
             _spawn(push_music(last_snapshot))
         weather_wake.set()
         sync_wake.set()
+    if event["type"] == "news":
+        _spawn(_news_call(news_svc.on_watch, Cmd[event["cmd"]], bytes.fromhex(event["payload"])))
     if event["type"] == "find_phone" and not approvals.on_find_phone(event["active"]):
         media.ring(event["active"])        # a press taken by a waiting approval doesn't beep
     for ws in list(clients):
@@ -112,6 +119,114 @@ def _spawn(coro) -> None:
     t.add_done_callback(_tasks.discard)
 
 
+# ---------- Essential News ----------
+NEWS_PLAYED_KEEP = 500
+news_wake = asyncio.Event()
+news_errors: dict[str, str] = {}
+
+
+async def _news_send(cmd: Cmd, payload: bytes) -> None:
+    if watch.state == "connected":
+        await watch.send(cmd, payload)
+
+
+async def _news_page_send(msg: dict) -> None:
+    """Commands for the page's YouTube player. No page open is fine: nothing to do."""
+    for sock in list(clients):
+        try:
+            await sock.send_json(msg)
+        except Exception:
+            clients.discard(sock)
+
+
+async def _news_volume_get() -> int:
+    try:
+        return await nowplaying.get_volume()
+    except Exception as e:
+        log.warning("news: reading the volume failed: %s", e)
+        return 0
+
+
+async def _news_volume_set(level: int) -> None:
+    try:
+        await nowplaying.set_volume(level)
+    except Exception as e:
+        log.warning("news: setting the volume failed: %s", e)
+    music_wake.set()                   # keep the watch's music screen in step
+
+
+async def _news_pause_others() -> None:
+    cur = news_svc.current
+    try:   # leave the page's own media session (titled like the video) alone
+        await nowplaying.pause_others(skip_title=cur.title if cur and cur.kind == "youtube" else None)
+    except Exception as e:
+        log.warning("news: pausing other media failed: %s", e)
+
+
+news_svc = news.NewsService(send=_news_send, podcast=PodcastPlayer(), page_send=_news_page_send,
+                            volume_get=_news_volume_get, volume_set=_news_volume_set,
+                            pause_others=_news_pause_others, volume_max=nowplaying.VOLUME_MAX)
+_saved_played: list[str] = []
+
+
+def _save_played() -> None:
+    """Persist the played ids (newest last, at most NEWS_PLAYED_KEEP) when they change."""
+    new = sorted(news_svc.played.difference(_saved_played))
+    if not new:
+        return
+    _saved_played.extend(new)
+    del _saved_played[:-NEWS_PLAYED_KEEP]
+    cfg = config.load()
+    cfg["news"] = {**cfg["news"], "played": list(_saved_played)}
+    config.save(cfg)
+
+
+async def _news_changed(state: dict) -> None:
+    try:
+        _save_played()
+    except Exception as e:
+        log.warning("news: saving played items failed: %s", e)
+    await broadcast({"type": "news_state", **state})
+
+news_svc.on_change = _news_changed
+
+
+async def _news_call(fn, *args) -> None:
+    try:
+        await fn(*args)
+    except Exception:
+        log.exception("news: %s failed", getattr(fn, "__name__", fn))
+
+
+async def refresh_news() -> None:
+    errors = await news.refresh(news_svc, config.load())
+    news_errors.clear()
+    news_errors.update(errors)
+    await broadcast({"type": "news_state", **news_svc.state()})
+
+
+async def news_refresher(every: float = 1800) -> None:
+    """Refreshes the queue on start, every 30 minutes, and when the sources change."""
+    while True:
+        try:
+            await refresh_news()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("news refresh failed")
+        try:
+            await asyncio.wait_for(news_wake.wait(), every)
+        except asyncio.TimeoutError:
+            pass
+        news_wake.clear()
+
+
+async def news_ticker(every: float = 5) -> None:
+    while True:
+        await asyncio.sleep(every)
+        await _news_call(news_svc.tick)
+
+
 async def handle_music_button(button: str) -> None:
     try:
         if button in ("volume_up", "volume_down"):
@@ -165,12 +280,16 @@ async def lifespan(_app: FastAPI):
             syncer.import_logs(config.DIR / "raw-sync")
         except Exception:
             log.exception("importing raw-sync logs failed")
+    _saved_played[:] = config.load()["news"].get("played", [])[-NEWS_PLAYED_KEEP:]
+    news_svc.played = set(_saved_played)
     tasks = [asyncio.create_task(syncer.scheduler(sync_wake, every=1800, settle=2)),
              asyncio.create_task(auto_reconnect()),
              asyncio.create_task(pcactivity.run(db)),
              asyncio.create_task(notifications.run(forward_notification)),
              asyncio.create_task(nowplaying.run(push_music, wake=music_wake)),
-             asyncio.create_task(weather.run(refresh_weather, weather_wake))]
+             asyncio.create_task(weather.run(refresh_weather, weather_wake)),
+             asyncio.create_task(news_refresher()),
+             asyncio.create_task(news_ticker())]
     yield
     for t in tasks:
         t.cancel()
@@ -375,6 +494,65 @@ async def get_weather():
     return {"city": config.load().get("weather_city"), **weather_state}
 
 
+class PodcastSource(BaseModel):
+    name: str
+    url: str
+
+
+class YoutubeSource(BaseModel):
+    name: str
+    channel_id: str | None = None
+    url: str | None = None             # a channel page, when the id isn't known
+    mode: Literal["shorts", "full", "mixed"] = "mixed"
+
+
+class NewsSources(BaseModel):
+    podcasts: list[PodcastSource]
+    youtube: list[YoutubeSource]
+    max_age_hours: float = 24
+
+
+class NewsControl(BaseModel):
+    action: Literal["play", "pause", "next"]
+
+
+@app.get("/api/news")
+async def get_news():
+    return {"state": news_svc.state(), "sources": config.load()["news"], "errors": news_errors}
+
+
+async def _channel_id(src: YoutubeSource) -> str:
+    if src.channel_id:
+        return src.channel_id
+    if not src.url:
+        raise HTTPException(400, f'"{src.name}" needs a channel URL or channel ID')
+    try:
+        cid = newsfeeds.channel_id_from_html(await newsfeeds.fetch_text(src.url))
+    except Exception as e:
+        raise HTTPException(400, f"Couldn't open {src.url}: {e}")
+    if not cid:
+        raise HTTPException(400, f"No YouTube channel found at {src.url}")
+    return cid
+
+
+@app.post("/api/news/sources")
+async def set_news_sources(req: NewsSources):
+    youtube = [{"name": y.name, "channel_id": await _channel_id(y), "mode": y.mode}
+               for y in req.youtube]
+    cfg = config.load()
+    cfg["news"] = {**cfg["news"], "podcasts": [p.model_dump() for p in req.podcasts],
+                   "youtube": youtube, "max_age_hours": req.max_age_hours}
+    config.save(cfg)
+    news_wake.set()
+    return {"sources": cfg["news"]}
+
+
+@app.post("/api/news/control")
+async def news_control(req: NewsControl):
+    await getattr(news_svc, req.action)()
+    return {"state": news_svc.state()}
+
+
 @app.post("/api/approvals")
 async def approval(req: ApprovalReq, request: Request):
     """Claude Code's PermissionRequest hook waits here for a Find phone press."""
@@ -404,9 +582,20 @@ async def ws(sock: WebSocket):
         await sock.send_json(e)
     try:
         while True:
-            await sock.receive_text()
+            await _on_page_message(await sock.receive_text())
     except WebSocketDisconnect:
         clients.discard(sock)
+        if not clients:
+            await _news_call(news_svc.on_page_gone)
+
+
+async def _on_page_message(text: str) -> None:
+    try:
+        msg = json.loads(text)
+    except ValueError:
+        return
+    if isinstance(msg, dict) and msg.get("type") in ("news_page", "news_video"):
+        await _news_call(news_svc.on_page, msg)
 
 
 WEB = Path(__file__).resolve().parent.parent / "web"
