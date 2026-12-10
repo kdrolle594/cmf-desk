@@ -2,6 +2,10 @@
 
 Date: 2026-11-29. Status: draft for approval.
 
+> **Superseded answer channel (2026-12-10):** Find phone no longer approves. Prompts are answered with
+> Allow / Deny quick replies; see [2026-12-10-quick-reply-approvals-design.md](2026-12-10-quick-reply-approvals-design.md).
+> The rest of this design (hook, endpoint, window, touch-to-cancel, signing) still applies.
+
 ## Intent
 When Claude Code (running on this PC) needs permission for something, the user is often away
 from the keyboard but nearby. The watch should buzz with what Claude wants to do, and one press

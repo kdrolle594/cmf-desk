@@ -21,7 +21,7 @@ from pydantic import BaseModel
 import time
 
 from . import config, insights, media, news, newsfeeds, notifications, nowplaying, pcactivity, weather
-from .approvals import Approvals, load_key, sign
+from .approvals import PHRASES, Approvals, load_key, sign
 from .healthdb import HealthDB
 from .podcastplayer import PodcastPlayer
 from .protocol import Cmd
@@ -47,10 +47,14 @@ async def broadcast(event: dict) -> None:
             _spawn(push_music(last_snapshot))
         weather_wake.set()
         sync_wake.set()
+        if config.load()["watch_approvals"]:
+            _spawn(watch.ensure_quick_replies(PHRASES))
     if event["type"] == "news":
         _spawn(_news_call(news_svc.on_watch, Cmd[event["cmd"]], bytes.fromhex(event["payload"])))
-    if event["type"] == "find_phone" and not approvals.on_find_phone(event["active"]):
-        media.ring(event["active"])        # a press taken by a waiting approval doesn't beep
+    if event["type"] == "find_phone":
+        media.ring(event["active"])
+    if event["type"] == "quick_reply":     # tells the watch whether the tap counted
+        _spawn(watch.reply_result(approvals.on_quick_reply(event["ts"], event["text"])))
     for ws in list(clients):
         try:
             await ws.send_json(event)
@@ -69,7 +73,8 @@ def _last_input() -> float:
 
 
 KEY_FILE = config.DIR / "approval.key"    # shared with claude_hook.py
-approvals = Approvals(notify=watch.notify, enabled=lambda: config.load()["watch_approvals"],
+approvals = Approvals(notify=lambda title, body, ts: watch.notify(title, body, reply=True, ts=ts),
+                      enabled=lambda: config.load()["watch_approvals"],
                       connected=lambda: watch.state == "connected", last_input=_last_input)
 DB_PATH = Path(os.getenv("CMFDESK_DB") or config.DIR / "health.db")
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
