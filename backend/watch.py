@@ -14,8 +14,10 @@ from bleak import BleakClient, BleakScanner
 
 from . import config
 from .protocol import (A5, CHR_CMD_READ, CHR_CMD_WRITE, CHR_DATA_READ, CHR_SHELL_READ,
-                       CHR_SHELL_WRITE, ICON, MUSIC_BUTTONS, SVC_CMD, SYNC_DATA_CODES, Cmd,
-                       Reassembler, build_packets, music_info_payload)
+                       CHR_SHELL_WRITE, ICON, MUSIC_BUTTONS, REPLY_FAIL, REPLY_OK, SVC_CMD,
+                       SYNC_DATA_CODES, Cmd, Reassembler, build_packets, music_info_payload,
+                       notification_payload, parse_quick_reply, parse_quick_reply_list,
+                       quick_reply_list_payload)
 
 log = logging.getLogger("watch")
 EventCb = Callable[[dict], Awaitable[None]]
@@ -47,6 +49,7 @@ class Watch:
         self._connecting = asyncio.Lock()
         self._shell_q: asyncio.Queue[str] = asyncio.Queue()
         self._shell_lock = asyncio.Lock()
+        self._list_q: asyncio.Queue[bytes] = asyncio.Queue()   # QUICK_REPLY_LIST_RET payloads
         self._write_response = True
         self.on_packet: PacketCb | None = None   # health-sync data packets (see sync.Syncer)
 
@@ -244,6 +247,16 @@ class Watch:
             if btn:
                 await self._emit("music_button", button=btn)
 
+        elif cmd == Cmd.QUICK_REPLY:
+            reply = parse_quick_reply(p)
+            if reply:
+                await self._emit("quick_reply", ts=reply.ts, title=reply.title, text=reply.text)
+            else:
+                log.warning("unreadable quick reply %s", p.hex())
+
+        elif cmd == Cmd.QUICK_REPLY_LIST_RET:
+            self._list_q.put_nowait(p)      # read by ensure_quick_replies
+
         elif cmd in (Cmd.NEWS_REQUEST, Cmd.NEWS_CONTROL, Cmd.NEWS_HEADSET_ACK):
             await self._emit("news", cmd=cmd.name, payload=p.hex())
 
@@ -295,8 +308,38 @@ class Watch:
     async def find_watch(self) -> None:
         await self.send(Cmd.FIND_WATCH)
 
-    async def notify(self, title: str, body: str, app: str = "unknown") -> None:
-        t = _trunc(title, 20)
-        b = _trunc(body, 128)
-        payload = struct.pack(">BBIB", ICON.get(app, 255), 0, int(time.time()), len(t)) + t + b
+    async def notify(self, title: str, body: str, app: str = "unknown", reply: bool = False,
+                     ts: int | None = None) -> int:
+        """Show a notification; `reply` offers the watch's quick replies. Returns its timestamp,
+        which a quick reply to it carries back."""
+        ts = int(time.time()) if ts is None else ts
+        payload = notification_payload(ICON.get(app, 255), _trunc(title, 20), _trunc(body, 128),
+                                       ts, reply)
         await self.send(Cmd.APP_NOTIFICATION, payload)
+        return ts
+
+    async def reply_result(self, ok: bool) -> None:
+        """Tell the watch whether a quick reply counted ("successful") or not."""
+        await self.send(Cmd.QUICK_REPLY_RESULT, bytes([REPLY_OK if ok else REPLY_FAIL]))
+
+    async def ensure_quick_replies(self, phrases: list[str], timeout: float = 5.0) -> bool:
+        """Make the watch's quick-reply list exactly `phrases`; writes only when it differs.
+
+        True when it was written. Never raises: a watch that doesn't answer is left alone.
+        """
+        while not self._list_q.empty():
+            self._list_q.get_nowait()
+        try:
+            await self.send(Cmd.QUICK_REPLY_LIST, b"\x00")
+            current = parse_quick_reply_list(await asyncio.wait_for(self._list_q.get(), timeout))
+            if current == phrases:
+                return False
+            log.info("quick replies were %s; setting %s", current, phrases)
+            await self.send(Cmd.QUICK_REPLY_LIST, quick_reply_list_payload(phrases))
+            if await asyncio.wait_for(self._list_q.get(), timeout) != b"\x00":
+                log.warning("watch didn't confirm the quick-reply list")
+                return False
+            return True
+        except Exception as e:
+            log.warning("quick-reply list check failed: %r", e)
+            return False
