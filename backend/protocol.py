@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import struct
 import zlib
+from dataclasses import dataclass
 from enum import Enum
 
 from cryptography.hazmat.primitives import padding
@@ -74,6 +75,10 @@ class Cmd(Enum):
     NEWS_STATE = (0xFFFF, 0x90D5)
     NEWS_VOLUME = (0xFFFF, 0x90D6)
     NEWS_HEADSET = (0xFFFF, 0x90D7)
+    QUICK_REPLY = (0xFFFF, 0xA06E)            # watch -> PC: a quick reply was tapped
+    QUICK_REPLY_RESULT = (0xFFFF, 0x906E)     # PC -> watch: [REPLY_OK | REPLY_FAIL]
+    QUICK_REPLY_LIST = (0xFFFF, 0x9073)       # PC -> watch: read ([00]) or write the phrase list
+    QUICK_REPLY_LIST_RET = (0xFFFF, 0xA073)   # watch -> PC: the list, or [00] after a write
     SERIAL_NUMBER_GET = (0x00DE, 0x0002)
     SERIAL_NUMBER_RET = (0x00DE, 0x0001)
     SLEEP_DATA = (0x0058, 0x0001)
@@ -242,6 +247,61 @@ def news_volume_payload(volume: int, volume_max: int) -> bytes:
 def news_headset_payload(n: int = 1) -> bytes:
     """NEWS_HEADSET body: 01, number of headsets."""
     return bytes([1, _clamp(n, 255)])
+
+
+REPLY_OK = 0x00          # QUICK_REPLY_RESULT: the watch shows "successful"
+REPLY_FAIL = 0x03        # QUICK_REPLY_RESULT: replyFail
+NOTIFY_REPLY_FLAG = 0x02  # APP_NOTIFICATION flags byte: offer the watch's quick replies
+
+
+@dataclass(frozen=True)
+class QuickReply:
+    ts: int       # the replied notification's own timestamp
+    title: str
+    text: str     # the phrase that was tapped
+
+
+def notification_payload(icon: int, title: bytes, body: bytes, ts: int, reply: bool = False) -> bytes:
+    """APP_NOTIFICATION body: [icon][flags][ts 4B BE][titleLen][title][body]."""
+    flags = NOTIFY_REPLY_FLAG if reply else 0
+    return struct.pack(">BBIB", icon, flags, ts, len(title)) + title + body
+
+
+def parse_quick_reply(p: bytes) -> QuickReply | None:
+    """QUICK_REPLY body: [state][source][bits][ts 4B BE][nameLen][name][reply text]."""
+    if len(p) < 8:
+        return None
+    ts, name_len = struct.unpack_from(">IB", p, 3)
+    if len(p) < 8 + name_len:
+        return None
+    title = p[8:8 + name_len].decode("utf-8", errors="replace")
+    return QuickReply(ts, title, p[8 + name_len:].decode("utf-8", errors="replace"))
+
+
+def quick_reply_list_payload(phrases: list[str]) -> bytes:
+    """QUICK_REPLY_LIST write body: [01][count] then [id 1..n][len LE16][UTF-8] per phrase."""
+    out = bytearray([1, len(phrases)])
+    for i, phrase in enumerate(phrases, 1):
+        text = phrase.encode("utf-8")
+        out += struct.pack("<BH", i, len(text)) + text
+    return bytes(out)
+
+
+def parse_quick_reply_list(p: bytes) -> list[str] | None:
+    """QUICK_REPLY_LIST_RET list answer (same layout as the write); None for the write ack or junk."""
+    if len(p) < 2 or p[0] != 1:
+        return None
+    phrases, pos = [], 2
+    for _ in range(p[1]):
+        if pos + 3 > len(p):
+            return None
+        _id, n = struct.unpack_from("<BH", p, pos)
+        pos += 3
+        if pos + n > len(p):
+            return None
+        phrases.append(p[pos:pos + n].decode("utf-8", errors="replace"))
+        pos += n
+    return phrases
 
 
 def parse_news_control(p: bytes) -> tuple[str, int] | None:
