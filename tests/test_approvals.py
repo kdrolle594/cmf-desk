@@ -13,13 +13,15 @@ class Fake:
 
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
+        self.ts: list[int] = []      # timestamp of each notice, as the watch would echo it back
         self.sent_at: float | None = None
         self.enabled = True
         self.connected = True
         self.input_ts = 0.0          # last keyboard/mouse input (unix seconds)
 
-    async def notify(self, title, body):
+    async def notify(self, title, body, ts):
         self.sent.append((title, body))
+        self.ts.append(ts)
         if self.sent_at is None:
             self.sent_at = time.time()
 
@@ -32,6 +34,10 @@ class Fake:
 async def _after(delay, fn):
     await asyncio.sleep(delay)
     return fn()
+
+
+def _tap(f, a, text, delay=0.1, ts_shift=0):
+    return asyncio.create_task(_after(delay, lambda: a.on_quick_reply(f.ts[-1] + ts_shift, text)))
 
 
 def test_off():
@@ -48,35 +54,101 @@ def test_offline():
     assert f.sent == []
 
 
-def test_press_allows():
+def _run_with_tap(text, ts_shift=0):
     f = Fake()
     a = f.make()
 
     async def go():
-        press = asyncio.create_task(_after(0.1, lambda: a.on_find_phone(True)))
+        async def tap():
+            await asyncio.sleep(0.1)
+            return a.on_quick_reply(f.ts[-1] + ts_shift, text)
+        t = asyncio.create_task(tap())
         res = await a.request("Bash", "git push")
-        return res, await press
+        return res, await t
 
     res, taken = asyncio.run(go())
+    return f, res, taken
+
+
+def test_allow_tap_allows():
+    f, res, taken = _run_with_tap("Allow")
     assert taken is True
     assert res == {"decision": "allow", "reason": "allowed"}
-    assert f.sent == [("Claude Code", "Find phone = allow. git push"),
-                      ("Claude Code", "Allowed: git push")]
+    assert f.sent == [("Claude Code", "git push")]          # no follow-up notice
 
 
-def test_stop_never_allows():
+def test_deny_tap_denies():
+    f, res, taken = _run_with_tap("Deny")
+    assert taken is True
+    assert res == {"decision": "deny", "reason": "denied"}
+
+
+def test_wrong_ts_fails():
+    _, res, taken = _run_with_tap("Allow", ts_shift=-1)
+    assert taken is False and res["reason"] == "timeout"
+
+
+def test_unknown_text_fails():
+    _, res, taken = _run_with_tap("Yes")
+    assert taken is False and res["reason"] == "timeout"
+
+
+def test_second_tap_fails():
     f = Fake()
     a = f.make()
 
     async def go():
-        t1 = asyncio.create_task(_after(0.05, lambda: a.on_find_phone(False)))
-        t2 = asyncio.create_task(_after(0.08, lambda: a.on_find_phone(False)))
+        async def taps():
+            await asyncio.sleep(0.1)
+            first = a.on_quick_reply(f.ts[-1], "Allow")
+            second = a.on_quick_reply(f.ts[-1], "Allow")
+            return first, second
+        t = asyncio.create_task(taps())
         res = await a.request("Bash", "ls")
-        await t1, await t2
-        return res
+        return res, await t
 
-    assert asyncio.run(go())["reason"] == "timeout"
-    assert len(f.sent) == 1
+    res, (first, second) = asyncio.run(go())
+    assert (first, second) == (True, False)
+    assert res["decision"] == "allow"
+
+
+def test_tap_when_idle_fails():
+    assert Fake().make().on_quick_reply(1000, "Allow") is False
+
+
+def test_late_tap_after_touch_fails():
+    f = Fake()
+    a = f.make()
+
+    async def go():
+        async def touch():
+            await asyncio.sleep(0.1)
+            f.input_ts = time.time()
+        t = asyncio.create_task(touch())
+        res = await a.request("Bash", "ls")
+        await t
+        return res, a.on_quick_reply(f.ts[-1], "Allow")
+
+    res, late = asyncio.run(go())
+    assert res["reason"] == "touched" and late is False
+
+
+def test_timestamps_strictly_increase():
+    # two prompts in the same second: a tap meant for the first must not answer the second
+    f = Fake()
+    a = f.make(window=0.05)
+    a._last_ts = int(time.time()) + 100          # as if the clock's second were already used
+
+    async def go():
+        await a.request("Bash", "one")
+        second = asyncio.create_task(a.request("Bash", "two"))
+        await asyncio.sleep(0.01)
+        stale = a.on_quick_reply(f.ts[0], "Allow")
+        return stale, await second
+
+    stale, res = asyncio.run(go())
+    assert f.ts[1] == f.ts[0] + 1
+    assert stale is False and res["reason"] == "timeout"
 
 
 def test_touch_cancels():
@@ -120,12 +192,13 @@ def test_busy():
         await asyncio.sleep(0.08)
         assert a.pending
         second = await a.request("Bash", "two")
-        a.on_find_phone(True)
+        a.on_quick_reply(f.ts[0], "Allow")
         return second, await first
 
     second, first = asyncio.run(go())
     assert second == {"decision": "none", "reason": "busy"}
     assert first["decision"] == "allow"
+    assert len(f.sent) == 1
 
 
 def test_client_gone_ends_and_frees():
@@ -167,16 +240,11 @@ def test_disconnect_ends():
     assert asyncio.run(go())["reason"] == "ended"
 
 
-def test_press_when_idle_not_taken():
-    assert Fake().make().on_find_phone(True) is False
-
-
 def test_notice_body():
-    assert notice_body("Find phone = allow. ", "a  b\n c") == "Find phone = allow. a b c"
-    body = notice_body("Find phone = allow. ", "é" * 300)
+    assert notice_body("", "a  b\n c") == "a b c"
+    body = notice_body("", "é" * 300)
     raw = body.encode("utf-8")
     assert len(raw) <= 128
-    assert body.startswith("Find phone = allow. ")
     assert body.endswith("…")
     assert raw.decode("utf-8") == body
 
@@ -198,37 +266,10 @@ def test_sign_matches_hook():
     import claude_hook
     from backend.approvals import sign
     key = b"k" * 32
-    assert sign(key, "abc") == claude_hook.expected_proof(key, "abc")
-    assert sign(key, "abc") != sign(key, "abd")
-
-
-def test_stop_while_waiting_passes_through():
-    # a stop must still reach the caller, so a laptop already beeping can be silenced
-    f = Fake()
-    a = f.make()
-
-    async def go():
-        stop = asyncio.create_task(_after(0.05, lambda: a.on_find_phone(False)))
-        res = await a.request("Bash", "ls")
-        return res, await stop
-
-    res, taken = asyncio.run(go())
-    assert taken is False and res["reason"] == "timeout"
-
-
-def test_press_before_notice_shown_does_not_allow():
-    # a press arriving within the grace after sending was made before the watch showed it
-    f = Fake()
-    a = f.make(grace=0.2)
-
-    async def go():
-        early = asyncio.create_task(_after(0.02, lambda: a.on_find_phone(True)))
-        res = await a.request("Bash", "ls")
-        return res, await early
-
-    res, taken = asyncio.run(go())
-    assert taken is True                      # still doesn't beep the laptop
-    assert res["reason"] == "timeout"
+    for d in ("allow", "deny"):
+        assert sign(key, "abc", d) == claude_hook.expected_proof(key, "abc", d)
+    assert sign(key, "abc", "allow") != sign(key, "abd", "allow")
+    assert sign(key, "abc", "allow") != sign(key, "abc", "deny")
 
 
 def test_too_open_modes():

@@ -1,3 +1,4 @@
+import asyncio
 import os
 import tempfile
 from pathlib import Path
@@ -112,15 +113,43 @@ def test_status_has_watch_approvals(c):
     assert "watch_approvals" in c.get("/api/status").json()["settings"]
 
 
-def test_find_phone_rings_only_when_idle(monkeypatch):
-    import asyncio
-    rings, taken = [], iter([True, False])
+async def _broadcast_and_settle(event):
+    await server.broadcast(event)
+    await asyncio.sleep(0.05)              # let spawned tasks run
+
+
+def test_find_phone_always_rings(monkeypatch):
+    rings = []
     monkeypatch.setattr(server.media, "ring", lambda active: rings.append(active))
-    monkeypatch.setattr(server.approvals, "on_find_phone", lambda active: next(taken))
-    asyncio.run(server.broadcast({"type": "find_phone", "active": True}))
-    assert rings == []
-    asyncio.run(server.broadcast({"type": "find_phone", "active": True}))
+    asyncio.run(_broadcast_and_settle({"type": "find_phone", "active": True}))
     assert rings == [True]
+
+
+def test_quick_reply_event_answers_watch(monkeypatch):
+    results, taps = [], []
+
+    async def reply_result(ok):
+        results.append(ok)
+    monkeypatch.setattr(server.watch, "reply_result", reply_result)
+    monkeypatch.setattr(server.approvals, "on_quick_reply",
+                        lambda ts, text: taps.append((ts, text)) or False)
+    asyncio.run(_broadcast_and_settle({"type": "quick_reply", "ts": 7, "title": "Claude Code",
+                                       "text": "Allow"}))
+    assert taps == [(7, "Allow")] and results == [False]
+
+
+@pytest.mark.parametrize("enabled, calls", [(True, [["Allow", "Deny"]]), (False, [])])
+def test_connect_checks_phrase_list(monkeypatch, enabled, calls):
+    seen = []
+
+    async def ensure(phrases):
+        seen.append(phrases)
+        return False
+    monkeypatch.setattr(server.watch, "ensure_quick_replies", ensure)
+    monkeypatch.setattr(server.config, "load", lambda: {**server.config.DEFAULTS,
+                                                        "watch_approvals": enabled})
+    asyncio.run(_broadcast_and_settle({"type": "state", "state": "connected"}))
+    assert seen == calls
 
 
 def test_allow_is_signed(c, monkeypatch, tmp_path):
@@ -133,7 +162,20 @@ def test_allow_is_signed(c, monkeypatch, tmp_path):
     body = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls", "nonce": "n1"}).json()
     key = (tmp_path / "approval.key").read_bytes()
     assert body["decision"] == "allow"
-    assert body["proof"] == claude_hook.expected_proof(key, "n1")
+    assert body["proof"] == claude_hook.expected_proof(key, "n1", "allow")
+
+
+def test_deny_is_signed(c, monkeypatch, tmp_path):
+    import claude_hook
+
+    async def deny(tool, summary, gone=None):
+        return {"decision": "deny", "reason": "denied"}
+    monkeypatch.setattr(server.approvals, "request", deny)
+    monkeypatch.setattr(server, "KEY_FILE", tmp_path / "approval.key")
+    body = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls", "nonce": "n1"}).json()
+    key = (tmp_path / "approval.key").read_bytes()
+    assert body["decision"] == "deny"
+    assert body["proof"] == claude_hook.expected_proof(key, "n1", "deny")
 
 
 def test_none_is_not_signed(c, monkeypatch, tmp_path):
