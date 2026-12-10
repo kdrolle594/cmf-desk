@@ -133,7 +133,20 @@ def test_allow_is_signed(c, monkeypatch, tmp_path):
     body = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls", "nonce": "n1"}).json()
     key = (tmp_path / "approval.key").read_bytes()
     assert body["decision"] == "allow"
-    assert body["proof"] == claude_hook.expected_proof(key, "n1")
+    assert body["proof"] == claude_hook.expected_proof(key, "n1", "allow")
+
+
+def test_deny_is_signed(c, monkeypatch, tmp_path):
+    import claude_hook
+
+    async def deny(tool, summary, gone=None):
+        return {"decision": "deny", "reason": "denied"}
+    monkeypatch.setattr(server.approvals, "request", deny)
+    monkeypatch.setattr(server, "KEY_FILE", tmp_path / "approval.key")
+    body = c.post("/api/approvals", json={"tool": "Bash", "summary": "ls", "nonce": "n1"}).json()
+    key = (tmp_path / "approval.key").read_bytes()
+    assert body["decision"] == "deny"
+    assert body["proof"] == claude_hook.expected_proof(key, "n1", "deny")
 
 
 def test_none_is_not_signed(c, monkeypatch, tmp_path):

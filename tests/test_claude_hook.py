@@ -5,7 +5,7 @@ from urllib.error import URLError
 import pytest
 
 import claude_hook
-from claude_hook import ALLOW, expected_proof, main, summarize
+from claude_hook import ALLOW, DENY, expected_proof, main, summarize
 
 KEY = b"s" * 32
 
@@ -35,8 +35,44 @@ def _signed(posted=None, key=KEY):
     def post(body):
         if posted is not None:
             posted.append(body)
-        return {"decision": "allow", "proof": expected_proof(key, body["nonce"])}
+        return {"decision": "allow", "proof": expected_proof(key, body["nonce"], "allow")}
     return post
+
+
+def _answer(decision, proof_for):
+    """Server answer with `decision`, signed as if for `proof_for` (None = unsigned)."""
+    def post(body):
+        a = {"decision": decision}
+        if proof_for:
+            a["proof"] = expected_proof(KEY, body["nonce"], proof_for)
+        return a
+    return post
+
+
+def test_deny_prints_decision():
+    out = io.StringIO()
+    assert main(_event(), out, _answer("deny", "deny"), key=lambda: KEY) == 0
+    assert json.loads(out.getvalue()) == DENY
+    assert DENY["hookSpecificOutput"]["decision"] == {"behavior": "deny",
+                                                      "message": "Denied from the watch"}
+
+
+def test_unsigned_deny_is_silent():
+    out = io.StringIO()
+    main(_event(), out, _answer("deny", None), key=lambda: KEY)
+    assert out.getvalue() == ""
+
+
+def test_allow_proof_cannot_deny():
+    out = io.StringIO()
+    main(_event(), out, _answer("deny", "allow"), key=lambda: KEY)
+    assert out.getvalue() == ""
+
+
+def test_deny_proof_cannot_allow():
+    out = io.StringIO()
+    main(_event(), out, _answer("allow", "deny"), key=lambda: KEY)
+    assert out.getvalue() == ""
 
 
 def test_allow_prints_decision():
@@ -69,7 +105,7 @@ def test_wrong_key_allow_is_silent():
 
 def test_replayed_proof_is_silent():
     out = io.StringIO()
-    old = expected_proof(KEY, "old-nonce")
+    old = expected_proof(KEY, "old-nonce", "allow")
     assert main(_event(), out, lambda b: {"decision": "allow", "proof": old}, key=lambda: KEY) == 0
     assert out.getvalue() == ""
 

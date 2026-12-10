@@ -579,10 +579,11 @@ async def news_control(req: NewsControl):
 
 @app.post("/api/approvals")
 async def approval(req: ApprovalReq, request: Request):
-    """Claude Code's PermissionRequest hook waits here for a Find phone press."""
+    """Claude Code's PermissionRequest hook waits here for an Allow/Deny quick reply."""
     result = await approvals.request(req.tool, req.summary, gone=request.is_disconnected)
-    if result["decision"] == "allow" and req.nonce:
-        result["proof"] = sign(load_key(KEY_FILE), req.nonce)   # the hook ignores unsigned allows
+    if result["decision"] in ("allow", "deny") and req.nonce:
+        # the hook ignores unsigned decisions
+        result["proof"] = sign(load_key(KEY_FILE), req.nonce, result["decision"])
     return result
 
 

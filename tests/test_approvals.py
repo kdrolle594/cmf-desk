@@ -266,8 +266,10 @@ def test_sign_matches_hook():
     import claude_hook
     from backend.approvals import sign
     key = b"k" * 32
-    assert sign(key, "abc") == claude_hook.expected_proof(key, "abc")
-    assert sign(key, "abc") != sign(key, "abd")
+    for d in ("allow", "deny"):
+        assert sign(key, "abc", d) == claude_hook.expected_proof(key, "abc", d)
+    assert sign(key, "abc", "allow") != sign(key, "abd", "allow")
+    assert sign(key, "abc", "allow") != sign(key, "abc", "deny")
 
 
 def test_too_open_modes():

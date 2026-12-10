@@ -1,9 +1,9 @@
-"""Claude Code PermissionRequest hook: lets one Find phone press on the watch approve a prompt.
+"""Claude Code PermissionRequest hook: lets an Allow or Deny quick reply on the watch answer a prompt.
 
 Registered in ~/.claude/settings.json (exec form, stdlib only). It posts a short summary to the
-local CMF Desk server and waits. Only an "allow" signed by CMF Desk prints a decision; anything else
-(no answer, CMF Desk not running, an error) exits 0 silently, so the normal prompt handles it.
-It never denies.
+local CMF Desk server and waits. Only an "allow" or "deny" signed by CMF Desk for that exact
+decision prints it; anything else (no answer, CMF Desk not running, an error) exits 0 silently,
+so the normal prompt handles it.
 """
 from __future__ import annotations
 
@@ -20,11 +20,14 @@ from urllib.parse import urlparse
 
 URL = "http://127.0.0.1:8765/api/approvals"
 TIMEOUT = 80
-# CMF Desk signs each allow with this key, so nothing else listening on the port can approve.
+# CMF Desk signs each decision with this key, so nothing else listening on the port can approve.
 KEY_FILE = Path(os.getenv("APPDATA", Path.home())) / "CMFDesk" / "approval.key"
 SKIP = {"AskUserQuestion", "ExitPlanMode"}    # questions, not approve/deny prompts
 ALLOW = {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
                                 "decision": {"behavior": "allow"}}}
+DENY = {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                               "decision": {"behavior": "deny", "message": "Denied from the watch"}}}
+OUTPUT = {"allow": ALLOW, "deny": DENY}
 
 
 def _name(path: str) -> str:
@@ -51,8 +54,8 @@ def summarize(event: dict) -> str | None:
     return " ".join(text.split()) or None
 
 
-def expected_proof(key: bytes, nonce: str) -> str:
-    return hmac.new(key, f"allow:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
+def expected_proof(key: bytes, nonce: str, decision: str) -> str:
+    return hmac.new(key, f"{decision}:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def too_open(mode: int) -> bool:
@@ -87,12 +90,13 @@ def main(stdin: TextIO, stdout: TextIO, post: Callable[[dict], dict] = _post,
             return 0
         nonce = secrets.token_hex(16)
         answer = post({"tool": event.get("tool_name") or "", "summary": summary, "nonce": nonce})
-        if (isinstance(answer, dict) and answer.get("decision") == "allow"
-                and hmac.compare_digest(str(answer.get("proof", "")), expected_proof(key(), nonce))):
-            stdout.write(json.dumps(ALLOW))
+        decision = answer.get("decision") if isinstance(answer, dict) else None
+        if (decision in OUTPUT and hmac.compare_digest(
+                str(answer.get("proof", "")), expected_proof(key(), nonce, decision))):
+            stdout.write(json.dumps(OUTPUT[decision]))
             stdout.flush()
     except Exception:
-        pass        # never block or deny: the normal prompt handles it
+        pass        # never block: the normal prompt handles it
     return 0
 
 

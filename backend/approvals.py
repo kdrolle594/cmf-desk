@@ -48,7 +48,7 @@ def _restrict(path: Path) -> None:
 
 
 def load_key(path: Path) -> bytes:
-    """The secret that proves to the hook an allow really came from CMF Desk (made once).
+    """The secret that proves to the hook a decision really came from CMF Desk (made once).
 
     A key others could read may have leaked, so it is replaced.
     """
@@ -68,9 +68,10 @@ def load_key(path: Path) -> bytes:
     return key
 
 
-def sign(key: bytes, nonce: str) -> str:
-    """Proof for an allow of the request carrying `nonce` (checked by claude_hook.py)."""
-    return hmac.new(key, f"allow:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
+def sign(key: bytes, nonce: str, decision: str) -> str:
+    """Proof of `decision` ("allow" or "deny") for the request carrying `nonce` (checked by
+    claude_hook.py); a proof for one decision is useless for the other."""
+    return hmac.new(key, f"{decision}:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def notice_body(prefix: str, summary: str, limit: int = 128) -> str:
