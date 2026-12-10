@@ -105,3 +105,34 @@ def test_list_read_timeout_writes_nothing():
 def test_list_write_not_acked_returns_false():
     r = Rig(answers=[YES_NO])
     assert asyncio.run(r.w.ensure_quick_replies(["Allow", "Deny"], timeout=0.05)) is False
+
+
+def test_unreadable_list_read_writes_nothing():
+    r = Rig(answers=[b"\x00"])          # not a list: don't guess, leave stored settings alone
+    assert asyncio.run(r.w.ensure_quick_replies(["Allow", "Deny"], timeout=0.05)) is False
+    assert r.sent_of(Cmd.QUICK_REPLY_LIST) == [b"\x00"]
+
+
+def test_concurrent_checks_do_not_cross():
+    r = Rig()
+    answers = [YES_NO, b"\x00", ALLOW_DENY]
+
+    async def go():
+        async def answer_later():
+            # the watch answers each list command after a short delay, in order
+            sent = 0
+            while answers:
+                await asyncio.sleep(0.02)
+                n = len(r.sent_of(Cmd.QUICK_REPLY_LIST))
+                if n > sent:
+                    sent += 1
+                    await r.w._handle(Cmd.QUICK_REPLY_LIST_RET, answers.pop(0),
+                                      Cmd.QUICK_REPLY_LIST_RET.value)
+        feeder = asyncio.create_task(answer_later())
+        res = await asyncio.gather(r.w.ensure_quick_replies(["Allow", "Deny"], timeout=1),
+                                   r.w.ensure_quick_replies(["Allow", "Deny"], timeout=1))
+        feeder.cancel()
+        return res
+
+    assert asyncio.run(go()) == [True, False]
+    assert r.sent_of(Cmd.QUICK_REPLY_LIST) == [b"\x00", ALLOW_DENY, b"\x00"]

@@ -50,6 +50,7 @@ class Watch:
         self._shell_q: asyncio.Queue[str] = asyncio.Queue()
         self._shell_lock = asyncio.Lock()
         self._list_q: asyncio.Queue[bytes] = asyncio.Queue()   # QUICK_REPLY_LIST_RET payloads
+        self._list_lock = asyncio.Lock()
         self._write_response = True
         self.on_packet: PacketCb | None = None   # health-sync data packets (see sync.Syncer)
 
@@ -327,11 +328,18 @@ class Watch:
 
         True when it was written. Never raises: a watch that doesn't answer is left alone.
         """
+        async with self._list_lock:          # two checks would take each other's answers
+            return await self._ensure_quick_replies(phrases, timeout)
+
+    async def _ensure_quick_replies(self, phrases: list[str], timeout: float) -> bool:
         while not self._list_q.empty():
             self._list_q.get_nowait()
         try:
             await self.send(Cmd.QUICK_REPLY_LIST, b"\x00")
             current = parse_quick_reply_list(await asyncio.wait_for(self._list_q.get(), timeout))
+            if current is None:
+                log.warning("unreadable quick-reply list; leaving it alone")
+                return False
             if current == phrases:
                 return False
             log.info("quick replies were %s; setting %s", current, phrases)
