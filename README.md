@@ -19,7 +19,8 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
   and on connect, stored only on this PC (`%APPDATA%\CMFDesk\health.db`), shown in the
   Today, Sleep and Trends tabs with local insights
 - Approve or deny Claude Code permission prompts from the watch with a quick reply
-- Tray icon with Open / Sync now / Start with Windows / Approve from watch / Quit, and a reminder if the watch
+- Slide remote: the watch's music buttons and crown move slides during a presentation
+- Tray icon with Open / Sync now / Start with Windows / Approve from watch / Slide remote / Quit, and a reminder if the watch
   hasn't synced in 2 days
 
 ## Setup
@@ -96,6 +97,20 @@ If CMF Desk isn't running or the watch isn't connected, the hook returns at once
 normal prompt works as before. CMF Desk signs each allow and deny with a secret it keeps in
 `%APPDATA%\CMFDesk\approval.key`, so no other program listening on the port can answer a prompt.
 
+## Slide remote
+Use the watch like a presentation clicker.
+1. Start your slideshow (PowerPoint, Google Slides, a PDF…) and click into it so it has focus.
+2. Turn on **Slide remote** in the Watch tab settings, or in the tray menu.
+3. Open the music screen on the watch. It shows **Slide remote** instead of your music.
+   - **Next**, or turning the crown up: next slide
+   - **Previous**, or turning the crown down: previous slide
+   - **Play/Pause**: black screen on or off (moving to another slide also brings it back)
+4. Turn it off when you're done. The watch shows your music again and the buttons control media.
+
+The keys go to whichever window has focus. **Slide keys** in the settings picks Page Down / Page Up
+(what USB clickers send, the default) or Right / Left arrows. Slide remote always starts off when
+CMF Desk starts, so it can't take over the music buttons by accident.
+
 ## Pairing notes
 - First pairing asks the watch for its secret over the "shell" channel (`AT GETSECRET`). This is the same flow Gadgetbridge uses.
 - If pairing fails, the watch is probably still bonded to Nothing X. Unpair it in Nothing X (or factory reset the watch), then try again.
@@ -114,6 +129,7 @@ normal prompt works as before. CMF Desk signs each allow and deny with a secret 
 | `backend/healthparse.py`, `healthdb.py`, `sync.py` | Health packet parsers, SQLite store, sync engine |
 | `backend/insights.py` | Local insight rules for the Trends tab |
 | `backend/tray.py`, `pcactivity.py` | Tray icon, Start with Windows, last-PC-use time per night |
+| `backend/slides.py` | Slide remote: watch music buttons to Page Up / Page Down (or arrows) and black screen |
 | `backend/approvals.py`, `claude_hook.py` | Watch quick-reply approvals for Claude Code prompts, and the hook script |
 | `web/` | The PWA: UI, manifest and service worker |
 | `scan.py` | Standalone BLE scanner/debug tool |

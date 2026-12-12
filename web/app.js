@@ -36,6 +36,10 @@ function setState(s) {
   $("#pairCard").style.display = on ? "none" : "";
 }
 
+function setSlides(s) {
+  $("#slideRemote").checked = s.on;
+}
+
 function setInfo(i) {
   if (i.battery != null) $("#batt").textContent = i.battery + "%";
   $("#charging").textContent = i.charging ? "· CHARGING" : "";
@@ -61,6 +65,7 @@ function handle(e) {
       health.refresh(currentTab());
       break;
     case "news_state": case "news_cmd": news.handle(e); break;
+    case "slides": setSlides(e); log(e.on ? (e.blank ? "slide remote: screen black" : "slide remote on") : "slide remote off"); break;
   }
 }
 
@@ -110,6 +115,8 @@ async function refresh() {
   $("#fwdNotif").checked = s.settings.forward_notifications;
   $("#mediaCtl").checked = s.settings.media_control;
   $("#watchApprove").checked = s.settings.watch_approvals;
+  $("#slideKeys").value = s.settings.slide_keys;
+  setSlides(s.slides);
   $("#blocked").value = s.settings.blocked_apps.join(", ");
   showWeather(await api("/api/weather"));
 }
@@ -172,10 +179,17 @@ const saveSettings = () => api("/api/settings", {
   forward_notifications: $("#fwdNotif").checked,
   media_control: $("#mediaCtl").checked,
   watch_approvals: $("#watchApprove").checked,
+  slide_keys: $("#slideKeys").value,
   blocked_apps: $("#blocked").value.split(",").map((s) => s.trim()).filter(Boolean),
 });
 ["#fwdNotif", "#mediaCtl", "#watchApprove"].forEach((s) => ($(s).onchange = saveSettings));
 $("#blocked").onchange = saveSettings;
+$("#slideKeys").onchange = saveSettings;
+$("#slideRemote").onchange = async () => {
+  const box = $("#slideRemote");
+  try { setSlides(await api("/api/slides", { on: box.checked })); }
+  catch (err) { box.checked = !box.checked; log(err.message, "err"); }
+};
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 health.init(api);
