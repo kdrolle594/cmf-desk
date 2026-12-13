@@ -4,6 +4,7 @@ import {
   COL, axisTicks, clock, evidence, fmt, hm, hourlyBars, hypnogram, rangeBars, rings, runningTotal,
   stageBars, trendChart, valueBars,
 } from "./charts.js";
+import { bodyStats, cmToFtIn, cmToIn, dist, distNum, distUnit, ftInToCm, inToCm, kgToLb, lbToKg } from "./body.js";
 
 const $ = (s) => document.querySelector(s);
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -22,6 +23,8 @@ const state = {
   range: localStorage.getItem("cmf.range") || "4w",
   days: [],                   // dates with step data (comparison picker)
   goals: { steps: 5000, kcal: 400 },
+  units: "metric",
+  body: { height_cm: null, weight_kg: null, age: null, waist_cm: null },
   p: {},                      // period + date per detail screen ("activity", "sleep", "hr", ...)
   route: "health",
 };
@@ -67,18 +70,23 @@ function statRows(dl, rows) {
 }
 const row = (label, value, extra = {}) => Object.assign([label, value], extra);
 
+// Goals, units and the body profile live in settings.
 async function loadGoals() {
   try {
     const s = (await api("/api/status")).settings;
     state.goals = { steps: s.goal_steps || 5000, kcal: s.goal_kcal || 400 };
+    state.units = s.units === "imperial" ? "imperial" : "metric";
+    state.body = { height_cm: s.height_cm ?? null, weight_kg: s.weight_kg ?? null, age: s.age ?? null,
+                   waist_cm: s.waist_cm ?? null };
   } catch { /* keep defaults */ }
+  document.body.classList.toggle("imperial", state.units === "imperial");
 }
 
 function ringRows(dl, m) {
   const g = state.goals;
   statRows(dl, [row("Calories (kcal)", `${fmt(m.kcal)} / ${fmt(g.kcal)}`, { cls: "dotred" }),
                 row("Steps", `${fmt(m.steps)} / ${fmt(g.steps)}`, { cls: "dotwhite" }),
-                row("Distance", `${m.km.toFixed(2)} km`)]);
+                row("Distance", dist(m.km, state.units))]);
 }
 const ringItems = (m) => [{ name: "Calories", value: m.kcal, goal: state.goals.kcal, color: RED },
                           { name: "Steps", value: m.steps, goal: state.goals.steps, color: WHITE }];
@@ -223,6 +231,91 @@ async function loadDashboard() {
     c.append(meter, text("p", "hint", `Latest, at ${clock(st.latest[0])}`));
   } else c.append(text("p", "hval", "No data"));
   box.append(c);
+
+  const b = card("#health/body", "Body");
+  const bs = bodyStats(state.body);
+  if (bs.main) {
+    const [v, name, word] = bs.main === "whtr" ? [bs.whtr.toFixed(2), "Waist-to-height", bs.whtrBand]
+      : [bs.bmi.toFixed(1), "BMI", bs.bmiBand];
+    b.append(text("p", "hval", v), text("p", "hint", word ? `${name} · ${word}` : name));
+  } else b.append(text("p", "hval", "Not set"), text("p", "hint", "Add your height and weight"));
+  box.append(b);
+}
+
+// ---------------- body ----------------
+const num = (sel) => { const v = $(sel).value.trim(); return v === "" ? null : +v; };
+
+function fillBodyForm() {
+  const p = state.body, imp = state.units === "imperial";
+  $("#wLbl").textContent = imp ? "Weight (lb)" : "Weight (kg)";
+  $("#waistLbl").textContent = imp ? "Waist (in), optional" : "Waist (cm), optional";
+  const w = $("#wVal"), waist = $("#waistVal");
+  [w.min, w.max] = imp ? [44, 770] : [20, 350];
+  [waist.min, waist.max] = imp ? [16, 79] : [40, 200];
+  const r1 = (x) => (x == null ? "" : String(Math.round(x * 10) / 10));
+  $("#hCm").value = r1(p.height_cm);
+  const [ft, inch] = p.height_cm ? cmToFtIn(p.height_cm) : ["", ""];
+  $("#hFt").value = ft; $("#hIn").value = inch;
+  w.value = r1(p.weight_kg == null ? null : imp ? kgToLb(p.weight_kg) : p.weight_kg);
+  $("#ageVal").value = p.age ?? "";
+  waist.value = r1(p.waist_cm == null ? null : imp ? cmToIn(p.waist_cm) : p.waist_cm);
+}
+
+// The form's values in metric, or an error message.
+export function readBody(v, units) {
+  const imp = units === "imperial";
+  const height = imp ? (v.ft == null && v.inch == null ? null : ftInToCm(v.ft, v.inch)) : v.cm;
+  const weight = v.weight == null ? null : imp ? lbToKg(v.weight) : v.weight;
+  const waist = v.waist == null ? null : imp ? inToCm(v.waist) : v.waist;
+  const check = [["height", height, 50, 250], ["weight", weight, 20, 350], ["age", v.age, 5, 120], ["waist", waist, 40, 200]];
+  for (const [name, x, lo, hi] of check) {
+    if (x != null && !(x >= lo && x <= hi)) return { error: `That ${name} looks out of range. Check the number and the units.` };
+  }
+  if (v.age != null && !Number.isInteger(v.age)) return { error: "Age should be a whole number." };
+  const r1 = (x) => (x == null ? 0 : Math.round(x * 10) / 10);   // 0 clears a value
+  return { height_cm: r1(height), weight_kg: r1(weight), age: v.age ?? 0, waist_cm: r1(waist) };
+}
+
+async function saveBody(e) {
+  e.preventDefault();
+  const msg = $("#bodyMsg");
+  const res = readBody({ cm: num("#hCm"), ft: num("#hFt"), inch: num("#hIn"), weight: num("#wVal"),
+                         age: num("#ageVal"), waist: num("#waistVal") }, state.units);
+  if (res.error) { msg.textContent = res.error; return; }
+  try {
+    await api("/api/settings", res);
+    msg.textContent = "Saved";
+    await loadBody();
+  } catch (err) { msg.textContent = err.message; }
+}
+
+async function loadBody() {
+  await loadGoals();
+  if (document.activeElement?.closest?.("#bodyForm") == null) fillBodyForm();
+  const s = bodyStats(state.body);
+  const big = $("#bodyBig"), sub = $("#bodySub");
+  if (s.main === "whtr") {
+    $("#bodyMainLbl").textContent = "WAIST-TO-HEIGHT RATIO";
+    big.textContent = s.whtr.toFixed(2);
+    sub.textContent = s.whtrBand || "";
+  } else if (s.main === "bmi") {
+    $("#bodyMainLbl").textContent = "BMI";
+    big.textContent = s.bmi.toFixed(1);
+    sub.textContent = (s.bmiBand || "") + (s.bmiBand ? ". " : "") + "Add your waist for a better guide.";
+  } else {
+    $("#bodyMainLbl").textContent = "BODY MEASURES";
+    big.textContent = "--";
+    sub.textContent = "Add your height and weight below.";
+  }
+  const rows = [];
+  if (s.whtr != null) rows.push(row("Waist-to-height ratio", s.whtr.toFixed(2),
+    { note: `${s.whtrBand ? s.whtrBand + " · " : ""}healthy range 0.40 to 0.49`, tone: s.whtrTone }));
+  if (s.bmi != null) rows.push(row("BMI", s.bmi.toFixed(1),
+    { note: `${s.bmiBand ? s.bmiBand + " · " : ""}healthy range 18.5 to 24.9`, tone: s.bmiTone }));
+  if (s.adult === false) rows.push(row("Under 18", "–",
+    { note: "Adult ranges don't apply. A doctor uses charts for age and sex." }));
+  if (s.missing.length && s.main) rows.push(row("Not entered", s.missing.join(", ")));
+  statRows($("#bodyStats"), rows);
 }
 
 // ---------------- heart rate / blood oxygen / stress ----------------
@@ -350,7 +443,7 @@ async function loadActivity() {
     valueBars($("#actKcalChart"), m.period, m.bars, { field: "kcal", ticks: axisTicks("kcal", 0, maxK),
       unit: " kcal", goal: g.kcal, label: `${per} of calories` });
     statRows($("#actTotals"), [row("Days with data", String(m.days)), row("Total steps", fmt(m.steps)),
-      row("Total calories", `${fmt(m.kcal)} kcal`), row("Total distance", `${m.km.toFixed(2)} km`)]);
+      row("Total calories", `${fmt(m.kcal)} kcal`), row("Total distance", dist(m.km, state.units))]);
     return;
   }
 
@@ -412,7 +505,8 @@ async function loadSteps(date) {
   const draw = state.view === "running" ? runningTotal : hourlyBars;
   draw($("#stepsChart"), d.hourly, cmp, nowHour, cmpLabel);
 
-  $("#tKm").textContent = d.km.toFixed(2);
+  $("#tKm").textContent = distNum(d.km, state.units);
+  $("#tKmUnit").textContent = " " + distUnit(state.units);
   $("#tKcal").textContent = fmt(d.kcal);
   $("#tRhr").textContent = d.resting_hr ?? "--";
   $("#tSpo2").textContent = d.spo2 ?? "--";
@@ -490,7 +584,8 @@ async function loadTrends() {
 
 // ---------------- routing ----------------
 // Routes: "health", "health/activity", "health/sleep", "health/hr|spo2|stress", "trends".
-export const ROUTES = ["health", "health/activity", "health/sleep", "health/hr", "health/spo2", "health/stress"];
+export const ROUTES = ["health", "health/activity", "health/sleep", "health/hr", "health/spo2", "health/stress",
+  "health/body"];
 // Old bookmarks from before the Health tab.
 export const ALIASES = { today: "health/activity", sleep: "health/sleep" };
 
@@ -509,6 +604,7 @@ export async function refresh(route) {
   else if (top === "health" && !sub) fn = loadDashboard;
   else if (sub === "activity") fn = loadActivity;
   else if (sub === "sleep") fn = loadSleep;
+  else if (sub === "body") fn = loadBody;
   else if (METRIC_PAGES[sub]) fn = () => loadMetric(sub);
   if (!fn) return;
   try { await fn(); } catch (e) { console.warn(`health ${route}:`, e); }
@@ -516,6 +612,7 @@ export async function refresh(route) {
 
 export function init(apiFn) {
   api = apiFn;
+  $("#bodyForm").addEventListener("submit", saveBody);
   $("#cmpChips").addEventListener("click", (e) => {
     const v = e.target.closest("[data-v]")?.dataset.v;
     if (!v) return;

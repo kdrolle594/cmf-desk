@@ -588,3 +588,23 @@ def test_goal_settings_round_trip(c, cfg_file):
     s = c.get("/api/status").json()["settings"]
     assert (s["goal_steps"], s["goal_kcal"]) == (8000, 500)
     assert c.post("/api/settings", json={"goal_steps": 5}).status_code == 422
+
+
+def test_units_and_body_profile_round_trip(c, cfg_file):
+    s = c.get("/api/status").json()["settings"]
+    assert s["units"] == "metric"
+    assert (s["height_cm"], s["weight_kg"], s["age"], s["waist_cm"]) == (None, None, None, None)
+    body = {"units": "imperial", "height_cm": 175.3, "weight_kg": 72.5, "age": 34, "waist_cm": 81}
+    assert c.post("/api/settings", json=body).status_code == 200
+    s = c.get("/api/status").json()["settings"]
+    assert {k: s[k] for k in body} == body
+    # 0 clears a body value; other settings stay as they were.
+    assert c.post("/api/settings", json={"waist_cm": 0}).status_code == 200
+    s = c.get("/api/status").json()["settings"]
+    assert s["waist_cm"] is None and s["height_cm"] == 175.3 and s["units"] == "imperial"
+
+
+@pytest.mark.parametrize("bad", [{"units": "nautical"}, {"height_cm": 20}, {"weight_kg": 500},
+                                 {"age": 3}, {"waist_cm": -5}])
+def test_body_profile_rejects_out_of_range(c, cfg_file, bad):
+    assert c.post("/api/settings", json=bad).status_code == 422

@@ -31,3 +31,13 @@ eq(rows.map((r) => [r[0], r[1], r.tone]), [
   ["Night sleep", "Low", "warn"], ["Deep sleep ratio", "Normal", ""], ["Light sleep ratio", "High", "warn"],
   ["REM ratio", "Normal", ""], ["Awake", "High", "warn"]], "sleep reference checks");
 console.log("ok");
+
+// Body form: imperial input is stored in metric, blanks clear, bad values are refused.
+eq(h.pageFor("health/body"), "body", "body page");
+eq(h.readBody({ ft: 5, inch: 10, weight: 154, age: 30, waist: 32 }, "imperial"),
+   { height_cm: 177.8, weight_kg: 69.9, age: 30, waist_cm: 81.3 }, "imperial to metric");
+eq(h.readBody({ cm: 175, weight: 72, age: null, waist: null }, "metric"),
+   { height_cm: 175, weight_kg: 72, age: 0, waist_cm: 0 }, "blanks clear");
+eq(!!h.readBody({ cm: 17.5, weight: 72 }, "metric").error, true, "height in metres is refused");
+eq(!!h.readBody({ cm: 175, weight: 72, age: 30.5 }, "metric").error, true, "age must be whole");
+console.log("ok body");

@@ -123,6 +123,7 @@ async function refresh() {
   $("#blocked").value = s.settings.blocked_apps.join(", ");
   $("#goalSteps").value = s.settings.goal_steps;
   $("#goalKcal").value = s.settings.goal_kcal;
+  $("#units").value = s.settings.units || "metric";
   showWeather(await api("/api/weather"));
 }
 
@@ -190,6 +191,12 @@ const saveSettings = () => api("/api/settings", {
 ["#fwdNotif", "#mediaCtl", "#watchApprove"].forEach((s) => ($(s).onchange = saveSettings));
 $("#blocked").onchange = saveSettings;
 $("#slideKeys").onchange = saveSettings;
+$("#units").onchange = async () => {
+  try {
+    await api("/api/settings", { units: $("#units").value });
+    log(`units set to ${$("#units").value}`);
+  } catch (err) { log(err.message); }
+};
 // Step and calorie goals: saved on their own so a half-typed number never blocks the other settings.
 for (const [sel, key] of [["#goalSteps", "goal_steps"], ["#goalKcal", "goal_kcal"]]) {
   $(sel).onchange = async (e) => {

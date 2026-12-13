@@ -67,7 +67,7 @@
         <div class="legend"><span><i class="sw" style="background:var(--fg)"></i><span id="dayLegend">Today</span></span><span><i class="sw" style="background:var(--cmp)"></i><span id="cmpLegend">Day before</span></span></div>
       </div>
       <div class="tiles">
-        <div class="card tile"><div class="label">DISTANCE</div><div class="tnum"><span id="tKm">-</span><small> km</small></div></div>
+        <div class="card tile"><div class="label">DISTANCE</div><div class="tnum"><span id="tKm">-</span><small id="tKmUnit"> km</small></div></div>
         <div class="card tile"><div class="label">CALORIES</div><div class="tnum"><span id="tKcal">-</span><small> kcal</small></div></div>
         <div class="card tile"><div class="label">RESTING HR</div><div class="tnum"><span id="tRhr">-</span><small> bpm</small></div></div>
         <div class="card tile"><div class="label">SPO2</div><div class="tnum"><span id="tSpo2">-</span><small> %</small></div></div>
@@ -133,6 +133,40 @@
     <h2 id="mExtraTitle"></h2>
     <dl class="stats" id="mExtra"></dl>
     <p class="hint" id="mExtraHint"></p>
+  </div>
+</section>
+
+<section class="page" data-page="body" hidden>
+  <div class="phead"><a class="back" href="#health">‹ Health</a><h2 class="ptitle">Body</h2></div>
+  <div class="card" id="bodyResult">
+    <h2 id="bodyMainLbl">BODY MEASURES</h2>
+    <div class="big" id="bodyBig">--</div>
+    <p class="sub" id="bodySub">Add your height and weight below.</p>
+    <dl class="stats" id="bodyStats"></dl>
+  </div>
+  <div class="card">
+    <h2>YOUR MEASUREMENTS</h2>
+    <form id="bodyForm" class="bodyform" novalidate>
+      <div class="metric-only"><label class="block">Height (cm)
+        <input type="number" id="hCm" min="50" max="250" step="0.1" inputmode="decimal"></label></div>
+      <div class="imperial-only twoin">
+        <label class="block">Height (ft)<input type="number" id="hFt" min="1" max="8" step="1"></label>
+        <label class="block">and (in)<input type="number" id="hIn" min="0" max="11" step="1"></label>
+      </div>
+      <label class="block"><span id="wLbl">Weight (kg)</span>
+        <input type="number" id="wVal" min="20" max="350" step="0.1" inputmode="decimal"></label>
+      <label class="block">Age
+        <input type="number" id="ageVal" min="5" max="120" step="1"></label>
+      <label class="block"><span id="waistLbl">Waist (cm), optional</span>
+        <input type="number" id="waistVal" min="40" max="200" step="0.1" inputmode="decimal"></label>
+      <p class="hint">Measure your waist halfway between your lowest rib and the top of your hip bone, after breathing out normally. Units can be changed in the Watch tab.</p>
+      <div class="row"><button type="submit">Save</button><span class="hint" id="bodyMsg"></span></div>
+    </form>
+  </div>
+  <div class="card">
+    <h2>WHICH MEASURE TO TRUST</h2>
+    <p class="hint">BMI only compares weight with height, so it can't tell muscle from fat. Waist-to-height ratio counts where fat sits, and fat around the middle is the kind linked to heart disease and diabetes, so it predicts health risk better. When you add your waist, it's shown first and BMI is shown below it.</p>
+    <p class="hint">Both are screening guides for adults, not a diagnosis or medical advice. Everything you enter stays on this PC.</p>
   </div>
 </section>
 
@@ -231,6 +265,12 @@
       <select id="slideKeys">
         <option value="page">Page Down / Page Up (like a clicker)</option>
         <option value="arrows">Right / Left arrows</option>
+      </select>
+    </label>
+    <label class="block">Units
+      <select id="units">
+        <option value="metric">Metric (km, cm, kg)</option>
+        <option value="imperial">Imperial (miles, ft and in, lb)</option>
       </select>
     </label>
     <div class="goals">

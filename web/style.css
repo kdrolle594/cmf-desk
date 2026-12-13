@@ -204,6 +204,12 @@ section .ringcard > svg { width: 170px; height: 170px; }
 .sday svg { width: 44px; height: 44px; }
 #actDay, #actRange, #sleepDay, #sleepRange { display: grid; gap: 14px; }
 .goals { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+#units { margin-bottom: 12px; }
+.bodyform { display: grid; gap: 12px; }
+.bodyform .twoin { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.bodyform .row { align-items: center; gap: 14px; margin: 0; }
+.bodyform .row .hint { margin: 0; }
+body.imperial .metric-only, body:not(.imperial) .imperial-only { display: none; }
 @media (max-width: 760px) {
   .hgrid, .goals { grid-template-columns: 1fr; }
   .ringcard { justify-content: center; }

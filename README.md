@@ -19,7 +19,10 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
   and on connect, stored only on this PC (`%APPDATA%\CMFDesk\health.db`). The Health tab
   shows cards for today's activity (steps and calorie rings), heart rate, blood oxygen, sleep and
   stress; each opens a detail screen with day, week, month and year views and a calendar. Step and
-  calorie goals are set in the Watch tab. Trends shows longer-term charts and local insights
+  calorie goals and metric or imperial units (km or miles, cm or ft and in, kg or lb) are set in
+  the Watch tab. A Body screen takes your height, weight, age and optional waist and shows your
+  waist-to-height ratio (shown first, because it counts where fat sits) and BMI, as screening
+  guides, not medical advice. Trends shows longer-term charts and local insights
 - Approve or deny Claude Code permission prompts from the watch with a quick reply
 - Slide remote: the watch's music buttons and crown move slides during a presentation
 - Tray icon with Open / Sync now / Start with Windows / Approve from watch / Slide remote / Quit, and a reminder if the watch

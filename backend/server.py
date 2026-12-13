@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import time
 
@@ -391,6 +391,11 @@ class NotifyReq(BaseModel):
     body: str = ""
 
 
+BODY_RANGES = {"height_cm": (50, 250), "weight_kg": (20, 350), "age": (5, 120), "waist_cm": (40, 200)}
+SETTING_KEYS = ("forward_notifications", "media_control", "blocked_apps", "watch_approvals", "slide_keys",
+                "goal_steps", "goal_kcal", "units", *BODY_RANGES)
+
+
 class Settings(BaseModel):
     forward_notifications: bool | None = None
     media_control: bool | None = None
@@ -399,6 +404,20 @@ class Settings(BaseModel):
     slide_keys: Literal["page", "arrows"] | None = None
     goal_steps: int | None = Field(None, ge=100, le=100_000)
     goal_kcal: int | None = Field(None, ge=10, le=10_000)
+    units: Literal["metric", "imperial"] | None = None
+    # Body profile, stored in metric. 0 clears a value.
+    height_cm: float | None = None
+    weight_kg: float | None = None
+    age: int | None = None
+    waist_cm: float | None = None
+
+    @field_validator("height_cm", "weight_kg", "age", "waist_cm")
+    @classmethod
+    def _body_range(cls, v, info):
+        lo, hi = BODY_RANGES[info.field_name]
+        if v is not None and v != 0 and not lo <= v <= hi:
+            raise ValueError(f"must be 0 (clear) or between {lo} and {hi}")
+        return v
 
 
 class SlidesReq(BaseModel):
@@ -416,9 +435,7 @@ async def status():
     cfg = config.load()
     return {"state": watch.state, "info": watch.info, "address": cfg.get("last_address"),
             "last_sync": db.last_sync(), "slides": slides.state(),
-            "settings": {k: cfg[k] for k in ("forward_notifications", "media_control", "blocked_apps",
-                                                  "watch_approvals", "slide_keys", "goal_steps",
-                                                  "goal_kcal")}}
+            "settings": {k: cfg.get(k) for k in SETTING_KEYS}}
 
 
 @app.get("/api/scan")
@@ -661,7 +678,11 @@ async def slide_mode(req: SlidesReq):
 @app.post("/api/settings")
 async def settings(s: Settings):
     cfg = config.load()
-    cfg.update({k: v for k, v in s.model_dump().items() if v is not None})
+    new = {k: v for k, v in s.model_dump().items() if v is not None}
+    for k in BODY_RANGES:
+        if new.get(k) == 0:
+            new[k] = None
+    cfg.update(new)
     config.save(cfg)
     return {"ok": True}
 
