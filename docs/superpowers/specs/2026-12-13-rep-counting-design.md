@@ -2,11 +2,13 @@
 
 Date: 2026-12-13. Status: built on this branch, waiting for the user's watch test. The user first asked for push-ups
 and dumbbell curls, then chose **"Just rep count for curls"** after the first plan. Push-ups and the webcam option
-were dropped.
+were dropped. After the first watch test ("it works") the user asked for sets, spoken cues when a set is complete,
+rest time and dumbbell weight; those are added below.
 
 ## Intent
 While the user does a set of dumbbell curls at the PC, CMF Desk counts the reps live from the watch, shows the count
-big on screen, buzzes the watch at a target, and keeps today's sets.
+big on screen, runs a plan of sets with rest between them, says out loud when a set or rest ends, buzzes the watch,
+and keeps today's sets with their weight.
 
 ## What data can reach CMF Desk (C = read in the code or verified earlier, I = inferred, ? = open)
 
@@ -26,13 +28,18 @@ direction the watch sees swings a lot. Counting that swing is a slow, strong sig
 because the wrist barely moves; they're out of scope now.)
 
 ## Goals
-- A **Workout** tab: optional target, Start / Stop, a big live count, a status line, a live angle chart, −1 / +1 to
-  fix a miscount, today's sets and a rest timer after Stop.
-- One watch notification "N curls done" when the target is reached (existing notify path).
-- Sets saved locally (reps, start, duration, target).
+- A **Workout** tab: a plan (sets, reps per set, weight in lb or kg, rest seconds), a big live count, "Set 2 of 3",
+  a status line, a live angle chart, −1 / +1 to fix a miscount, Finish set, Start next set, End workout, a rest
+  countdown, today's sets with weight and the day's total lifted.
+- A set ends by itself at its reps. Then the rest runs, and the next set starts 3 s after the rest ends.
+- Spoken cues from the page (browser `speechSynthesis` and a short WebAudio beep, no install, can be turned off):
+  "Set 1 done. 12 curls at 25 pounds. Rest 60 seconds.", "10 seconds.", "Rest over. Set 2 of 3. Arm down, then
+  go.", "Workout done. 3 sets, 36 curls." The server sends them as `workout_cue` events.
+- Watch notifications (existing notify path): "Set 1 done: 12 curls", "Set 2 of 3: go", "Workout done: 36 curls".
+- Sets saved locally (reps, start, duration, target, weight, unit, set number, workout).
 
 ## Non-goals
-Push-ups, the webcam, other exercises, form scoring, weight logging, live heart rate, decoding the watch's own
+Push-ups, the webcam, other exercises, form scoring, live heart rate, decoding the watch's own
 workouts, starting a set from the watch's buttons (possible later, routed like the slide remote).
 
 ## Anti-goals
@@ -57,10 +64,14 @@ Starting curled instead of straight still works: the trip just runs the other wa
 - `backend/gsensor.py`: `parse()` (first three numbers after the command word; format unconfirmed) and `Poller`
   (one query in flight, at most 5 a second, backs off and shows "waiting" when the watch doesn't answer).
 - `backend/reps.py`: `angle_between`, `RepCounter`, `CurlCounter`. Pure logic.
-- `backend/workouts.py`: `Workout` (live set, adjust, target once, stop and save) and `SetStore` (`workouts.db`).
-- `backend/server.py`: `GET /api/workout`, `POST /api/workout/start {target?}`, `POST /api/workout/stop`,
-  `POST /api/workout/adjust {delta: -1|1}`, `GET /api/gsensor` (one raw reply, for the probe). Status gains
-  `workout`. `workout` websocket events (about 5 a second during a set) are kept out of the replay log.
+- `backend/workouts.py`: `Workout` (plan, phases idle / lifting / resting, adjust, target once, finish set, stop)
+  and `SetStore` (`workouts.db`; new columns are added to an old file on open). Cue wording lives here too.
+- `backend/server.py`: `GET /api/workout` (state + today's sets as `history`),
+  `POST /api/workout/start {target?, sets, weight?, unit, rest_s}`, `POST /api/workout/finish`,
+  `POST /api/workout/next`, `POST /api/workout/weight {weight}`, `POST /api/workout/stop`,
+  `POST /api/workout/adjust {delta: -1|1}`, `GET /api/gsensor` (one raw reply, for the probe). The rest timer is a
+  server task, so it runs even with the page closed. Status gains `workout`. `workout` events (about 5 a second
+  during a set) and `workout_cue` events are kept out of the replay log, so a new page never speaks an old cue.
 - `web/workout.js` and the Workout tab in `web/index.html`.
 - `gsensor_probe.py`: read-only probe through the running app.
 
@@ -68,10 +79,12 @@ Starting curled instead of straight still works: the trip just runs the other wa
 1. **Probe:** with CMF Desk running and the watch connected, `python gsensor_probe.py`. Hold still 5 s, then 5 slow
    curls. Run it again with the watch screen off. Send the log or the last line. This confirms the format and real
    rate. If the parsed values stay empty, `parse()` gets fixed to the real format.
-2. Curls: 3 sets of 10 at normal speed. Count should be 10 each time (within 1).
+2. Plan 3 sets of 10, a weight, 30 s rest. Count should be 10 each set (within 1). Each set ends by itself, you
+   hear "Set 1 done…" and the watch buzzes; the rest counts down, "10 seconds", "Rest over. Set 2 of 3", then set 2
+   counts. After set 3 you hear "Workout done".
 3. One slow set (about 4 s a rep) and one fast set (about 1 s a rep).
-4. Target 5: the watch buzzes with "5 curls done".
-5. −1 / +1 change the count; Stop saves the set to Today and the rest timer runs.
+4. Start next set skips a rest; Finish set ends a set early; End workout saves the counting set.
+5. −1 / +1 change the count; Today shows each set with its weight and the day's total lifted.
 6. While a set runs, a test notification from the Watch tab still arrives (polling doesn't block other traffic).
 
 ## Risks

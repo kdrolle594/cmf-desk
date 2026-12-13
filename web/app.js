@@ -66,7 +66,7 @@ function handle(e) {
       health.refresh(currentTab());
       break;
     case "news_state": case "news_cmd": news.handle(e); break;
-    case "workout": workout.handle(e); break;
+    case "workout": case "workout_cue": workout.handle(e); break;
     case "slides": setSlides(e); log(e.on ? (e.blank ? "slide remote: screen black" : "slide remote on") : "slide remote off"); break;
   }
 }

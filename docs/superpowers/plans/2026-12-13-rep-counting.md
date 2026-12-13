@@ -41,5 +41,13 @@ JS PWA.
 - [x] **Task 6: Workout tab.** `web/workout.js`, markup, styles, service worker cache `v9`. JS helper tests:
   `tests/js/workout_format.mjs`.
 - [x] **Task 7: README.**
+- [x] **Task 7a: Sets, weight, rest and spoken cues** (asked for after the first watch test).
+  `Workout` gets a plan (sets, reps per set, weight + unit, rest seconds) and phases idle / lifting /
+  resting. A set ends at its target or on Finish set; the server then speaks a `workout_cue`
+  (set_done, rest_soon, rest_over, workout_done), buzzes the watch and runs the rest timer, and
+  starts the next set 3 s after the rest ends. `rep_set` gains `weight`, `unit`, `set_no`,
+  `session` (added to old files with ALTER TABLE). New endpoints: `/api/workout/finish`, `/next`,
+  `/weight`; `GET /api/workout` returns today's sets as `history`. Speech is the browser's
+  `speechSynthesis` plus a WebAudio beep, so no install. Cue events aren't replayed. Cache `v10`.
 - [ ] **Task 8: User's watch test** (spec list). Then save a real probe log as `tests/fixtures/gsensor_curls.txt`,
   fix `parse()` if the format differs, and add a test that counts the real trace.
