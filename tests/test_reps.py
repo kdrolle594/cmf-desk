@@ -106,3 +106,23 @@ def test_reference_from_first_readings():
     assert ang == 0 and rep is False
     ang, _ = c.feed(0.6, *arm(45))
     assert round(ang) == 45
+
+
+def replay(name):
+    """Real sets logged from the watch: lines of `t x y z angle reps`."""
+    from pathlib import Path
+    c = CurlCounter()
+    for line in (Path(__file__).parent / "fixtures" / "curls" / name).read_text().splitlines():
+        if line and not line.startswith("#"):
+            c.feed(*map(float, line.split()[:4]))
+    return c.reps
+
+
+def test_real_sets_steady_readings():
+    assert replay("set1-steady.log") == 10
+    assert replay("set2-steady.log") == 10
+
+
+def test_real_set_patchy_readings_keeps_a_one_reading_peak():
+    # The watch slowed to ~2.4 readings/s; one curl (at 18 s) peaked in a single 99 degree reading.
+    assert replay("set3-patchy.log") == 11

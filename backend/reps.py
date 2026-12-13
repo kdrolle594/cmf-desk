@@ -26,12 +26,14 @@ class RepCounter:
     """Counts full trips of an angle signal: start side -> far side -> back.
 
     Hysteresis: the signal has to pass `high` to reach the far side and drop below `low` to come
-    back, so jitter around one line never counts. After the first rep the lines move to 30% and
+    back, so jitter around one line never counts. `smooth` averages that many readings; it is off
+    (1) by default because the watch sometimes slows to ~2 readings a second, and then a curl can
+    show as a single reading at the top, which an average would flatten below `high`. After the first rep the lines move to 30% and
     70% of the range that rep covered (if it covered at least `min_range`).
     """
 
     def __init__(self, low: float = 50.0, high: float = 90.0, min_rep_s: float = 0.6,
-                 min_range: float = 40.0, smooth: int = 3, calibrate: bool = True):
+                 min_range: float = 40.0, smooth: int = 1, calibrate: bool = True):
         self.low, self.high = low, high
         self.min_rep_s = min_rep_s
         self.min_range = min_range
