@@ -50,8 +50,15 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
    Tick **Start with Windows** in the tray menu to start it at sign-in (it then runs with
    `--no-browser`). Only one copy runs at a time; starting another opens the running one.
    Tray mode logs to `%APPDATA%\CMFDesk\cmfdesk.log`.
-6. Install as an app: in Edge or Chrome, click the install icon in the address bar.
-7. Allow notification access: Settings → Privacy & security → Notifications → let apps access notifications.
+6. Make a desktop shortcut (once), so you don't need the commands next time:
+   ```
+   .venv\Scripts\python.exe make_shortcut.py
+   ```
+   Double-click **CMF Desk** on the desktop to start it in the tray and open the app. Double-clicking
+   it again while it runs just opens the page. On Ubuntu, run `.venv/bin/python make_shortcut.py`
+   instead; that shortcut runs in a terminal window you close to quit.
+7. Install as an app (optional): in Edge or Chrome, click the install icon in the address bar.
+8. Allow notification access: Settings → Privacy & security → Notifications → let apps access notifications.
 
 ## Approve Claude Code prompts from the watch
 When Claude Code on this PC asks for permission, the watch buzzes with a notification titled
@@ -133,6 +140,7 @@ CMF Desk starts, so it can't take over the music buttons by accident.
 | `backend/approvals.py`, `claude_hook.py` | Watch quick-reply approvals for Claude Code prompts, and the hook script |
 | `web/` | The PWA: UI, manifest and service worker |
 | `scan.py` | Standalone BLE scanner/debug tool |
+| `make_shortcut.py` | Puts a CMF Desk shortcut on the desktop (Windows .lnk, Linux .desktop) |
 | `tests/` | Tests with a simulated watch: `pip install -r requirements-dev.txt`, then `python -m pytest tests` |
 
 ## Next steps
