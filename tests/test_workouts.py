@@ -154,7 +154,7 @@ def test_old_database_gets_new_columns(tmp_path):
 
 def test_spoken_cues():
     row = {"set_no": 1, "reps": 12, "exercise": "curl", "weight": 25.0}
-    assert set_done_text(row, 3, 60, "lb") == "Set 1 done. 12 curls at 25 pounds. Rest 60 seconds."
+    assert set_done_text(row, 3, 60, "lb") == "Set 1 done. 12 curls at 25 pounds each. Rest 60 seconds."
     assert set_done_text(row, 3, 120, "lb").endswith("Rest 2 minutes.")
     assert set_done_text(row, 3, 90, "lb").endswith("Rest 90 seconds.")
     assert set_done_text({**row, "weight": None}, 3, 0, "kg") == \
@@ -162,4 +162,4 @@ def test_spoken_cues():
     rows = [row, {**row, "set_no": 2, "reps": 10}]
     assert workout_done_text(rows, rows[-1]) == "Set 2 done. 10 curls. Workout done. 2 sets, 22 curls."
     assert workout_done_text(rows[:1], None) == "Workout done. 1 set, 12 curls."
-    assert set_done_text({**row, "reps": 1}, 2, 1, "lb") == "Set 1 done. 1 curl at 25 pounds. Rest 1 second."
+    assert set_done_text({**row, "reps": 1}, 2, 1, "lb") == "Set 1 done. 1 curl at 25 pounds each. Rest 1 second."

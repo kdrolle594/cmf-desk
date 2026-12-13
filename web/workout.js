@@ -11,7 +11,7 @@ export function fmtSecs(s) {
 }
 
 export function weightText(weight, unit) {
-  return weight ? `${+weight} ${unit || "lb"}` : "";
+  return weight ? `${+weight} ${unit || "lb"} each` : "";
 }
 
 /** The small line above the count. */
@@ -44,14 +44,14 @@ export function setLine(s, clockFn) {
   return parts.join(" · ");
 }
 
-/** Today's total: sets, curls, and weight lifted when every set has a weight in one unit. */
+/** Today's total: sets, curls, and weight lifted (two dumbbells, so reps x weight x 2) when every set has a weight in one unit. */
 export function totalLine(sets) {
   if (!sets.length) return "";
   const reps = sets.reduce((n, s) => n + s.reps, 0);
   let line = `${sets.length} set${sets.length === 1 ? "" : "s"} · ${reps} curls`;
   const units = new Set(sets.map((s) => s.weight ? s.unit : null));
   if (units.size === 1 && !units.has(null)) {
-    const vol = sets.reduce((n, s) => n + s.reps * s.weight, 0);
+    const vol = sets.reduce((n, s) => n + s.reps * s.weight * 2, 0);
     line += ` · ${+vol.toFixed(1)} ${[...units][0]} lifted`;
   }
   return line;

@@ -151,7 +151,7 @@ def test_rest_runs_out_and_next_set_starts(w, monkeypatch):
     asyncio.run(flow())
     cues = [(e["cue"], e["text"]) for e in events if e["type"] == "workout_cue"]
     assert cues == [
-        ("set_done", "Set 1 done. 2 curls at 20 pounds. Rest 1 second."),
+        ("set_done", "Set 1 done. 2 curls at 20 pounds each. Rest 1 second."),
         ("rest_over", "Rest over. Set 2 of 2. Arm down, then go."),
         ("workout_done", "Set 2 done. 2 curls. Workout done. 2 sets, 4 curls."),
     ]

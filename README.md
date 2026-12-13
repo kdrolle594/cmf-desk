@@ -121,13 +121,14 @@ The keys go to whichever window has focus. **Slide keys** in the settings picks 
 CMF Desk starts, so it can't take over the music buttons by accident.
 
 ## Curl counter
-Counts dumbbell curls from the watch's accelerometer, on the arm that wears the watch.
+Counts dumbbell curls from the watch's accelerometer. It assumes you curl both arms at once: it
+reads the arm that wears the watch, the weight is per dumbbell, and the total lifted counts both dumbbells.
 1. Connect the watch and open the **Workout** tab. Set the plan: sets, reps per set, dumbbell
-   weight (lb or kg) and rest time. The page remembers it for next time.
+   weight per dumbbell (lb or kg) and rest time. The page remembers it for next time.
 2. Let your arm hang straight and still, then press **Start workout**. The first second of each set
    sets the "arm straight" position.
 3. Curl. The count goes up at the bottom of each rep. When a set reaches its reps it ends by
-   itself: CMF Desk says "Set 1 done. 12 curls at 25 pounds. Rest 60 seconds." and the watch buzzes.
+   itself: CMF Desk says "Set 1 done. 12 curls at 25 pounds each. Rest 60 seconds." and the watch buzzes.
 4. The rest counts down. CMF Desk says "10 seconds" near the end, then "Rest over. Set 2 of 3", the
    watch buzzes, and the next set starts counting 3 seconds later. **Start next set** skips the rest.
 5. After the last set it says "Workout done" with the total.
@@ -139,7 +140,7 @@ Counts dumbbell curls from the watch's accelerometer, on the arm that wears the 
 - Turn off **Speak when a set or rest ends** to keep it quiet. The voice is the browser's own
   (Windows' speech voices), so it needs no install and nothing leaves the PC. If CMF Desk is open in
   two windows, both speak.
-- Today's list shows each set with its weight, and the day's total weight lifted.
+- Today's list shows each set with its weight, and the day's total weight lifted (both dumbbells).
 
 CMF Desk reads the accelerometer with the read-only `AT GETGSENSOR` query, about 5 times a second,
 and only while a set is running. To check what your watch sends, run `python gsensor_probe.py` with

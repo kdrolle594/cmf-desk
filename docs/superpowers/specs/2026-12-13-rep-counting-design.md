@@ -31,9 +31,11 @@ because the wrist barely moves; they're out of scope now.)
 - A **Workout** tab: a plan (sets, reps per set, weight in lb or kg, rest seconds), a big live count, "Set 2 of 3",
   a status line, a live angle chart, −1 / +1 to fix a miscount, Finish set, Start next set, End workout, a rest
   countdown, today's sets with weight and the day's total lifted.
+- Both arms curl at once (user's choice, no switch-arms step): the watch arm is counted, weight is per dumbbell, and
+  the total lifted is reps x weight x 2.
 - A set ends by itself at its reps. Then the rest runs, and the next set starts 3 s after the rest ends.
 - Spoken cues from the page (browser `speechSynthesis` and a short WebAudio beep, no install, can be turned off):
-  "Set 1 done. 12 curls at 25 pounds. Rest 60 seconds.", "10 seconds.", "Rest over. Set 2 of 3. Arm down, then
+  "Set 1 done. 12 curls at 25 pounds each. Rest 60 seconds.", "10 seconds.", "Rest over. Set 2 of 3. Arm down, then
   go.", "Workout done. 3 sets, 36 curls." The server sends them as `workout_cue` events.
 - Watch notifications (existing notify path): "Set 1 done: 12 curls", "Set 2 of 3: go", "Workout done: 36 curls".
 - Sets saved locally (reps, start, duration, target, weight, unit, set number, workout).

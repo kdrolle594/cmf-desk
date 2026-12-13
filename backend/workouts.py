@@ -1,4 +1,4 @@
-"""Curl workouts: a plan of sets, the live set, rest between sets, and the saved history.
+"""Curl workouts, both arms at once (the weight is per dumbbell): a plan of sets, the live set, rest between sets, and the saved history.
 
 A workout is a plan (sets, target reps, dumbbell weight, rest time). Each set counts reps from
 the watch; when it reaches its target (or you press Finish set) it is saved and the rest starts.
@@ -80,7 +80,7 @@ def _num(w: float) -> str:
 
 
 def _weight_words(weight: float | None, unit: str) -> str:
-    return f" at {_num(weight)} {UNITS.get(unit, unit)}" if weight else ""
+    return f" at {_num(weight)} {UNITS.get(unit, unit)} each" if weight else ""
 
 
 def set_done_text(row: dict, sets: int, rest_s: int | None, unit: str) -> str:
