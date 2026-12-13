@@ -27,6 +27,7 @@ from .approvals import PHRASES, Approvals, load_key, sign
 from .healthdb import HealthDB
 from .podcastplayer import PodcastPlayer
 from .protocol import Cmd
+from .recording import RecordingPull
 from .sync import Syncer
 from .watch import Watch
 
@@ -73,6 +74,8 @@ async def broadcast(event: dict) -> None:
 
 
 watch = Watch(broadcast)
+recordings = RecordingPull(watch.send, config.DIR / "recordings", broadcast)
+watch.on_recording = recordings.feed
 
 
 def _last_input() -> float:

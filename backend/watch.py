@@ -20,6 +20,7 @@ from .protocol import (A5, CHR_CMD_READ, CHR_CMD_WRITE, CHR_DATA_READ, CHR_SHELL
                        quick_reply_list_payload)
 
 log = logging.getLogger("watch")
+RECORDING_CMDS = (Cmd.RECORDING_ANNOUNCE, Cmd.RECORDING_DATA, Cmd.RECORDING_END_ACK)
 EventCb = Callable[[dict], Awaitable[None]]
 PacketCb = Callable[[Cmd | None, int, int, bytes], None]
 
@@ -53,6 +54,7 @@ class Watch:
         self._list_lock = asyncio.Lock()
         self._write_response = True
         self.on_packet: PacketCb | None = None   # health-sync data packets (see sync.Syncer)
+        self.on_recording: Callable[[Cmd, bytes], None] | None = None   # see recording.RecordingPull
 
     # ---------- helpers ----------
     async def _emit(self, kind: str, **data) -> None:
@@ -257,6 +259,13 @@ class Watch:
 
         elif cmd == Cmd.QUICK_REPLY_LIST_RET:
             self._list_q.put_nowait(p)      # read by ensure_quick_replies
+
+        elif cmd in RECORDING_CMDS:
+            if self.on_recording:
+                self.on_recording(cmd, p)
+            if cmd != Cmd.RECORDING_DATA:      # data comes in hundreds: not broadcast
+                await self._emit("raw", cmd=cmd.name,
+                                 codes=[f"{codes[0]:04x}", f"{codes[1]:04x}"], payload=p.hex())
 
         elif cmd in (Cmd.NEWS_REQUEST, Cmd.NEWS_CONTROL, Cmd.NEWS_HEADSET_ACK):
             await self._emit("news", cmd=cmd.name, payload=p.hex())

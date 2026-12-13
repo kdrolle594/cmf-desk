@@ -75,6 +75,12 @@ class Cmd(Enum):
     NEWS_STATE = (0xFFFF, 0x90D5)
     NEWS_VOLUME = (0xFFFF, 0x90D6)
     NEWS_HEADSET = (0xFFFF, 0x90D7)
+    RECORDING_ANNOUNCE = (0xFFFF, 0xA097)     # watch -> PC: [state][len LE32][name]
+    RECORDING_NEGOTIATE = (0xFFFF, 0x9097)    # PC -> watch: [00 accept | 01 reject | 02 have it]
+    RECORDING_DATA = (0xFFFF, 0xA098)         # watch -> PC: file bytes + 4 trailing bytes
+    RECORDING_DATA_REQ = (0xFFFF, 0x9098)     # PC -> watch: [offset LE32][length LE32]
+    RECORDING_END = (0xFFFF, 0x9099)          # PC -> watch: [00 ok | 01 cancel | 02 fail | 03 busy]
+    RECORDING_END_ACK = (0xFFFF, 0xA099)
     QUICK_REPLY = (0xFFFF, 0xA06E)            # watch -> PC: a quick reply was tapped
     QUICK_REPLY_RESULT = (0xFFFF, 0x906E)     # PC -> watch: [REPLY_OK | REPLY_FAIL]
     QUICK_REPLY_LIST = (0xFFFF, 0x9073)       # PC -> watch: read ([00]) or write the phrase list
