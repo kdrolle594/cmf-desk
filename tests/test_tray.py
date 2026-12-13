@@ -206,3 +206,29 @@ def test_approvals_toggle(tmp_path, monkeypatch):
     assert tray.approvals_enabled() is False
     assert config.load()["watch_approvals"] is False
     assert config.load()["media_control"] == media
+
+
+def test_slides_toggle_talks_to_the_server(monkeypatch):
+    import io
+    import json
+    seen = []
+
+    def urlopen(req, timeout):
+        if isinstance(req, str):              # GET /api/status
+            seen.append(("GET", req))
+            return io.BytesIO(json.dumps({"slides": {"on": True, "blank": False}}).encode())
+        seen.append((req.get_method(), req.full_url, json.loads(req.data)))
+        return io.BytesIO(b'{"on": false, "blank": false}')
+
+    monkeypatch.setattr(tray.urllib.request, "urlopen", urlopen)
+    assert tray.slides_enabled() is True
+    tray.set_slides(False)
+    assert seen == [("GET", f"{tray.API}/api/status"),
+                    ("POST", f"{tray.API}/api/slides", {"on": False})]
+
+
+def test_slides_enabled_is_false_when_the_server_is_down(monkeypatch):
+    def down(req, timeout):
+        raise OSError("refused")
+    monkeypatch.setattr(tray.urllib.request, "urlopen", down)
+    assert tray.slides_enabled() is False

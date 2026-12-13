@@ -416,3 +416,143 @@ def test_save_played_at_the_cap_saves_once_and_keeps_the_new_id(cfg_file, monkey
     played = server.config.load()["news"]["played"]
     assert played == old[1:] + ["a-new"]
     assert server.news_svc.played == set(played)
+
+
+# ---- Slide remote --------------------------------------------------------------
+
+from backend import nowplaying, slides  # noqa: E402
+from backend.protocol import MUSIC_BUTTONS  # noqa: E402
+MUSIC = nowplaying.Snapshot(True, "Song", "Band", 5)
+
+
+@pytest.fixture
+def fake(monkeypatch, cfg_file):
+    """A connected watch that records music pushes, and key / media / volume recorders."""
+    rec = {"music": [], "keys": [], "media": [], "volume": [], "events": []}
+
+    async def set_music(playing, track="", artist="", volume=0, volume_max=15):
+        rec["music"].append((playing, track, artist, volume))
+
+    async def step_volume(delta):
+        rec["volume"].append(delta)
+
+    monkeypatch.setattr(server.watch, "set_music", set_music)
+    monkeypatch.setattr(server.watch, "state", "connected")
+    monkeypatch.setattr(server, "slides", slides.SlideRemote(send_key=rec["keys"].append))
+    monkeypatch.setattr(server, "last_snapshot", MUSIC)
+    monkeypatch.setattr(server.media, "press", rec["media"].append)
+    monkeypatch.setattr(server.nowplaying, "step_volume", step_volume)
+    monkeypatch.setattr(server.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(server, "clients", set())
+    return rec
+
+
+_real_sleep = asyncio.sleep
+
+
+async def _no_sleep(_s):
+    await _real_sleep(0)
+
+
+async def _settle(event):
+    await server.broadcast(event)
+    for _ in range(5):
+        await _real_sleep(0)
+
+
+def test_music_button_off_uses_media_keys(fake):
+    asyncio.run(_settle({"type": "music_button", "button": "next"}))
+    assert fake["media"] == ["next"] and fake["keys"] == []
+
+
+def test_slide_mode_sends_no_media_keys(fake):
+    server.slides.set(True)
+
+    async def go():
+        for b in MUSIC_BUTTONS.values():
+            await _settle({"type": "music_button", "button": b})
+    asyncio.run(go())
+    assert fake["media"] == [] and fake["volume"] == []
+    assert len(fake["keys"]) == len(MUSIC_BUTTONS)
+
+
+def test_slide_mode_works_with_media_control_off(fake):
+    cfg = server.config.load()
+    cfg["media_control"] = False
+    server.config.save(cfg)
+    server.slides.set(True)
+    asyncio.run(_settle({"type": "music_button", "button": "volume_up"}))
+    assert fake["keys"] == [slides.VK_NEXT]
+
+
+def test_slide_keys_setting_is_used(fake):
+    cfg = server.config.load()
+    cfg["slide_keys"] = "arrows"
+    server.config.save(cfg)
+    server.slides.set(True)
+    asyncio.run(_settle({"type": "music_button", "button": "previous"}))
+    assert fake["keys"] == [slides.VK_LEFT]
+
+
+def test_each_slide_action_re_pushes_the_slide_screen(fake):
+    server.slides.set(True)
+    asyncio.run(_settle({"type": "music_button", "button": "volume_down"}))
+    assert fake["music"] == [(True, slides.TITLE, slides.HINT, slides.VOLUME_MID)]
+
+
+def test_black_screen_shows_on_the_watch(fake):
+    server.slides.set(True)
+    asyncio.run(_settle({"type": "music_button", "button": "pause"}))
+    assert fake["music"][-1] == (False, slides.TITLE, slides.BLANK_HINT, slides.VOLUME_MID)
+
+
+def test_push_music_skips_watch_in_slide_mode(fake):
+    server.slides.set(True)
+    other = nowplaying.Snapshot(False, "Other", "X", 3)
+    asyncio.run(server.push_music(other))
+    assert fake["music"] == [] and server.last_snapshot == other
+
+
+def test_connect_shows_slide_screen_when_on(fake, monkeypatch):
+    async def ensure(_phrases):
+        return False
+    monkeypatch.setattr(server.watch, "ensure_quick_replies", ensure)
+    server.slides.set(True)
+    asyncio.run(_settle({"type": "state", "state": "connected"}))
+    assert fake["music"] == [(True, slides.TITLE, slides.HINT, slides.VOLUME_MID)]
+
+
+def test_api_turns_slide_mode_on_and_off(fake):
+    c = TestClient(server.app, base_url=BASE)
+    assert c.get("/api/status").json()["slides"] == {"on": False, "blank": False}
+    assert c.post("/api/slides", json={"on": True}).json() == {"on": True, "blank": False}
+    assert server.slides.on is True
+    assert fake["music"][-1] == (True, slides.TITLE, slides.HINT, slides.VOLUME_MID)
+    assert c.get("/api/status").json()["slides"]["on"] is True
+    assert c.post("/api/slides", json={"on": False}).json()["on"] is False
+    assert fake["music"][-1] == (True, "Song", "Band", 5)   # now-playing is back
+
+
+def test_slides_events_reach_pages_but_not_the_replay_log(fake):
+    asyncio.run(server.set_slide_mode(True))
+    assert all(e["type"] != "slides" for e in server.event_log)
+
+
+def test_slide_mode_is_not_saved(fake, cfg_file):
+    c = TestClient(server.app, base_url=BASE)
+    c.post("/api/slides", json={"on": True})
+    assert "slides" not in server.config.load() and "slide_mode" not in server.config.load()
+
+
+def test_slide_keys_setting_round_trip(fake):
+    c = TestClient(server.app, base_url=BASE)
+    assert c.get("/api/status").json()["settings"]["slide_keys"] == "page"
+    assert c.post("/api/settings", json={"slide_keys": "arrows"}).status_code == 200
+    assert c.get("/api/status").json()["settings"]["slide_keys"] == "arrows"
+    assert c.post("/api/settings", json={"slide_keys": "space"}).status_code == 422
+
+
+def test_slides_cross_origin_rejected(fake):
+    c = TestClient(server.app, base_url=BASE)
+    r = c.post("/api/slides", json={"on": True}, headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403 and server.slides.on is False

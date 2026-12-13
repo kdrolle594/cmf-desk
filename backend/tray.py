@@ -1,5 +1,5 @@
 """System-tray host: runs the server in a thread, offers Open / Sync now / Start with Windows /
-Approve from watch / Quit, and shows the "not synced lately" Windows notification."""
+Approve from watch / Slide remote / Quit, and shows the "not synced lately" Windows notification."""
 from __future__ import annotations
 
 import json
@@ -60,6 +60,22 @@ def set_approvals(on: bool) -> None:
     cfg = config.load()
     cfg["watch_approvals"] = on
     config.save(cfg)
+
+
+def slides_enabled() -> bool:
+    """Slide mode lives in the server (it's never saved), so ask it. False if it can't answer."""
+    try:
+        with urllib.request.urlopen(f"{API}/api/status", timeout=1) as r:
+            return bool(json.load(r).get("slides", {}).get("on"))
+    except Exception:
+        return False
+
+
+def set_slides(on: bool) -> None:
+    req = urllib.request.Request(f"{API}/api/slides", data=json.dumps({"on": on}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=5) as r:
+        r.read()
 
 
 def autostart_command() -> str:
@@ -171,6 +187,12 @@ def main(no_browser: bool = False) -> None:
         except Exception as e:
             icon.notify(f"Couldn't change Approve from watch: {e}", "CMF Desk")
 
+    def toggle_slides(icon, _item):
+        try:
+            set_slides(not slides_enabled())
+        except Exception as e:
+            icon.notify(f"Couldn't change Slide remote: {e}", "CMF Desk")
+
     def quit_(icon, _item):
         stop.set()
         server.should_exit = True
@@ -184,6 +206,8 @@ def main(no_browser: bool = False) -> None:
                          checked=lambda _item: autostart_enabled()),
         pystray.MenuItem("Approve from watch", toggle_approvals,
                          checked=lambda _item: approvals_enabled()),
+        pystray.MenuItem("Slide remote", toggle_slides,
+                         checked=lambda _item: slides_enabled()),
         pystray.MenuItem("Quit", quit_)))
 
     def background():

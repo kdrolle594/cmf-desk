@@ -21,6 +21,7 @@ from pydantic import BaseModel
 import time
 
 from . import config, insights, media, news, newsfeeds, notifications, nowplaying, pcactivity, weather
+from .slides import SlideRemote
 from .approvals import PHRASES, Approvals, load_key, sign
 from .healthdb import HealthDB
 from .podcastplayer import PodcastPlayer
@@ -36,14 +37,20 @@ event_log: list[dict] = []
 async def broadcast(event: dict) -> None:
     # news_state and the watch's news acks (one per 5 s tick) are frequent; keep them out of
     # the replay log so a new page still gets recent lines. Pages read GET /api/news.
-    if event["type"] not in ("news_state", "news"):
+    # slides events too: a replayed old state could undo the fresh status a new page reads.
+    if event["type"] not in ("news_state", "news", "slides"):
         event_log.append(event)
         del event_log[:-100]
     syncer.handle_event(event)
-    if event["type"] == "music_button" and config.load()["media_control"]:
-        _spawn(handle_music_button(event["button"]))
+    if event["type"] == "music_button":
+        if slides.on:                  # slide mode wins over "Watch controls PC media"
+            _spawn(handle_slide_button(event["button"]))
+        elif config.load()["media_control"]:
+            _spawn(handle_music_button(event["button"]))
     if event["type"] == "state" and event.get("state") == "connected":
-        if last_snapshot:
+        if slides.on:
+            _spawn(push_slides())
+        elif last_snapshot:
             _spawn(push_music(last_snapshot))
         weather_wake.set()
         sync_wake.set()
@@ -82,18 +89,56 @@ db = HealthDB(DB_PATH)
 syncer = Syncer(watch, db)
 sync_wake = asyncio.Event()
 last_snapshot: nowplaying.Snapshot | None = None
+slides = SlideRemote()                 # slide mode is never saved: it starts off
 
 
 async def push_music(s: nowplaying.Snapshot) -> None:
-    """Mirror Windows' now-playing state on the watch's music screen."""
+    """Mirror Windows' now-playing state on the watch's music screen (not while slide mode is on)."""
     global last_snapshot
     last_snapshot = s
-    if watch.state != "connected":
+    if watch.state != "connected" or slides.on:
         return
     try:
         await watch.set_music(s.playing, s.track, s.artist, s.volume, nowplaying.VOLUME_MAX)
     except Exception as e:
         log.warning("music push failed: %s", e)
+
+
+async def push_slides() -> None:
+    """Show the slide remote on the watch's music screen, with the volume bar in the middle
+    so the crown can always turn both ways."""
+    if watch.state != "connected":
+        return
+    s = slides.screen()
+    try:
+        await watch.set_music(s["playing"], s["track"], s["artist"], s["volume"], nowplaying.VOLUME_MAX)
+    except Exception as e:
+        log.warning("slide screen push failed: %s", e)
+
+
+async def handle_slide_button(button: str) -> None:
+    was_blank = slides.blank
+    try:
+        action = slides.handle(button, config.load().get("slide_keys", "page"))
+    except Exception as e:
+        log.warning("slide key for %s failed: %s", button, e)
+        action = None
+    if action is None:
+        return
+    if slides.blank != was_blank:
+        await broadcast({"type": "slides", **slides.state()})
+    await push_slides()                # re-centres the volume bar after a crown turn
+
+
+async def set_slide_mode(on: bool) -> dict:
+    slides.set(on)
+    if on:
+        await push_slides()
+    elif last_snapshot:
+        await push_music(last_snapshot)   # the poller only pushes changes, so put it back now
+    state = slides.state()
+    await broadcast({"type": "slides", **state})
+    return state
 
 
 music_wake = asyncio.Event()
@@ -351,6 +396,11 @@ class Settings(BaseModel):
     media_control: bool | None = None
     blocked_apps: list[str] | None = None
     watch_approvals: bool | None = None
+    slide_keys: Literal["page", "arrows"] | None = None
+
+
+class SlidesReq(BaseModel):
+    on: bool
 
 
 class ApprovalReq(BaseModel):
@@ -363,9 +413,9 @@ class ApprovalReq(BaseModel):
 async def status():
     cfg = config.load()
     return {"state": watch.state, "info": watch.info, "address": cfg.get("last_address"),
-            "last_sync": db.last_sync(),
+            "last_sync": db.last_sync(), "slides": slides.state(),
             "settings": {k: cfg[k] for k in ("forward_notifications", "media_control", "blocked_apps",
-                                                  "watch_approvals")}}
+                                                  "watch_approvals", "slide_keys")}}
 
 
 @app.get("/api/scan")
@@ -590,6 +640,12 @@ async def approval(req: ApprovalReq, request: Request):
         # the hook ignores unsigned decisions
         result["proof"] = sign(load_key(KEY_FILE), req.nonce, result["decision"])
     return result
+
+
+@app.post("/api/slides")
+async def slide_mode(req: SlidesReq):
+    """Slide remote on/off (the Watch tab and the tray menu)."""
+    return await set_slide_mode(req.on)
 
 
 @app.post("/api/settings")
