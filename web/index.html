@@ -15,8 +15,7 @@
 <header>
   <h1>CMF<span class="red">.</span>DESK</h1>
   <nav class="tabs" aria-label="Sections">
-    <a href="#today" data-tab="today">Today</a>
-    <a href="#sleep" data-tab="sleep">Sleep</a>
+    <a href="#health" data-tab="health">Health</a>
     <a href="#trends" data-tab="trends">Trends</a>
     <a href="#news" data-tab="news">News</a>
     <a href="#watch" data-tab="watch">Watch</a>
@@ -27,53 +26,147 @@
   </div>
 </header>
 
-<section class="page" data-page="today" hidden>
-  <p class="empty" id="todayEmpty">No data for today yet. It appears after the watch syncs.</p>
-  <div id="todayBody" hidden>
+<section class="page" data-page="health" hidden>
+  <div class="hgrid" id="hDash"></div>
+  <p class="hint">Everything here comes from your watch and stays on this PC.</p>
+</section>
+
+<section class="page" data-page="activity" hidden>
+  <div class="phead" data-title="Activity details"></div>
+  <div id="actDay">
+    <div class="strip" id="actStrip"></div>
+    <div class="card ringcard">
+      <svg id="actRings"></svg>
+      <dl class="ringrows" id="actRows"></dl>
+    </div>
     <div class="card">
-      <div class="top">
-        <div><div class="big" id="steps">0</div><div class="sub" id="stepsSub"></div></div>
-        <div class="chipcol">
-          <div class="chips" id="cmpChips">
-            <button class="chip" data-v="yesterday">Yesterday</button>
-            <button class="chip" data-v="average">Average</button>
-            <button class="chip" data-v="pick"><span id="cmpPickLabel">Pick a day…</span></button>
-            <input type="date" id="cmpDate" class="hiddenpick" aria-label="Compare with a day">
-          </div>
-          <div class="chips" id="viewChips">
-            <button class="chip" data-v="hourly">Hourly</button>
-            <button class="chip" data-v="running">Running total</button>
+      <h2>CALORIES (KCAL)</h2>
+      <div class="big" id="kcalBig">-</div>
+      <div class="scrollx"><svg id="kcalChart"></svg></div>
+    </div>
+    <p class="empty" id="todayEmpty">No data for this day yet. It appears after the watch syncs.</p>
+    <div id="todayBody" hidden>
+      <div class="card">
+        <h2>STEPS</h2>
+        <div class="top">
+          <div><div class="big" id="steps">0</div><div class="sub" id="stepsSub"></div></div>
+          <div class="chipcol">
+            <div class="chips" id="cmpChips">
+              <button class="chip" data-v="yesterday">Day before</button>
+              <button class="chip" data-v="average">Average</button>
+              <button class="chip" data-v="pick"><span id="cmpPickLabel">Pick a day…</span></button>
+              <input type="date" id="cmpDate" class="hiddenpick" aria-label="Compare with a day">
+            </div>
+            <div class="chips" id="viewChips">
+              <button class="chip" data-v="hourly">Hourly</button>
+              <button class="chip" data-v="running">Running total</button>
+            </div>
           </div>
         </div>
+        <div class="scrollx"><svg id="stepsChart"></svg></div>
+        <div class="legend"><span><i class="sw" style="background:var(--fg)"></i><span id="dayLegend">Today</span></span><span><i class="sw" style="background:var(--cmp)"></i><span id="cmpLegend">Day before</span></span></div>
       </div>
-      <div class="scrollx"><svg id="stepsChart"></svg></div>
-      <div class="legend"><span><i class="sw" style="background:var(--fg)"></i>Today</span><span><i class="sw" style="background:var(--cmp)"></i><span id="cmpLegend">Yesterday</span></span></div>
+      <div class="tiles">
+        <div class="card tile"><div class="label">DISTANCE</div><div class="tnum"><span id="tKm">-</span><small id="tKmUnit"> km</small></div></div>
+        <div class="card tile"><div class="label">CALORIES</div><div class="tnum"><span id="tKcal">-</span><small> kcal</small></div></div>
+        <div class="card tile"><div class="label">RESTING HR</div><div class="tnum"><span id="tRhr">-</span><small> bpm</small></div></div>
+        <div class="card tile"><div class="label">SPO2</div><div class="tnum"><span id="tSpo2">-</span><small> %</small></div></div>
+      </div>
     </div>
-    <div class="tiles">
-      <div class="card tile"><div class="label">DISTANCE</div><div class="tnum"><span id="tKm">-</span><small> km</small></div></div>
-      <div class="card tile"><div class="label">CALORIES</div><div class="tnum"><span id="tKcal">-</span><small> kcal</small></div></div>
-      <div class="card tile"><div class="label">RESTING HR</div><div class="tnum"><span id="tRhr">-</span><small> bpm</small></div></div>
-      <div class="card tile"><div class="label">SPO2</div><div class="tnum"><span id="tSpo2">-</span><small> %</small></div></div>
+  </div>
+  <div id="actRange" hidden>
+    <div class="card">
+      <h2>STEPS, DAILY AVERAGE</h2>
+      <div class="big" id="actStepsAvg">-</div>
+      <div class="scrollx"><svg id="actStepsChart"></svg></div>
     </div>
+    <div class="card">
+      <h2>CALORIES (KCAL), DAILY AVERAGE</h2>
+      <div class="big" id="actKcalAvg">-</div>
+      <div class="scrollx"><svg id="actKcalChart"></svg></div>
+    </div>
+    <dl class="card stats" id="actTotals"></dl>
   </div>
 </section>
 
 <section class="page" data-page="sleep" hidden>
-  <div class="card">
-    <div class="top">
-      <div><div class="big" id="sleepDur">-</div><div class="sub" id="sleepSub"></div></div>
-      <div class="chips" id="nightChips">
-        <button class="chip" data-v="last">Last night</button>
-        <button class="chip" data-v="pick"><span id="nightPickLabel">Pick a night…</span></button>
-        <input type="date" id="nightDate" class="hiddenpick" aria-label="Pick a night">
+  <div class="phead" data-title="Sleep"></div>
+  <div id="sleepDay">
+    <div class="card">
+      <div class="top">
+        <div><div class="big" id="sleepDur">-</div><div class="sub" id="sleepSub"></div></div>
       </div>
+      <p class="empty" id="sleepEmpty" hidden>No sleep recorded for this night.</p>
+      <div class="sleepgrid" id="sleepBody" hidden>
+        <div class="scrollx"><svg id="hypno"></svg></div>
+        <div class="totals" id="stageBars"></div>
+      </div>
+      <div class="naps" id="naps" hidden></div>
     </div>
-    <p class="empty" id="sleepEmpty" hidden>No sleep recorded for this night.</p>
-    <div class="sleepgrid" id="sleepBody" hidden>
-      <div class="scrollx"><svg id="hypno"></svg></div>
-      <div class="totals" id="stageBars"></div>
+  </div>
+  <div id="sleepRange" hidden>
+    <div class="card">
+      <h2>AVERAGE TIME ASLEEP</h2>
+      <div class="big" id="sleepAvg">-</div>
+      <div class="scrollx"><svg id="sleepChart"></svg></div>
     </div>
-    <div class="naps" id="naps" hidden></div>
+    <dl class="card stats" id="sleepRows"></dl>
+    <div class="card"><h2>NIGHT SLEEP DISTRIBUTION</h2><div class="totals" id="sleepSplit"></div></div>
+  </div>
+  <div class="card" id="sleepAnalysisCard" hidden>
+    <h2>NIGHT SLEEP ANALYSIS</h2>
+    <dl class="stats analysis" id="sleepAnalysis"></dl>
+    <p class="hint">Reference ranges are the ones Nothing X shows. They're general guides, not medical advice.</p>
+  </div>
+</section>
+
+<section class="page" data-page="metric" hidden>
+  <div class="phead" data-title=""></div>
+  <div class="card">
+    <h2 id="mLabel">AVERAGE</h2>
+    <div class="big" id="mBig">-</div>
+    <p class="empty" id="mEmpty" hidden>No readings in this period.</p>
+    <div class="scrollx"><svg id="mChart"></svg></div>
+  </div>
+  <dl class="card stats" id="mStats"></dl>
+  <div class="card" id="mExtraCard" hidden>
+    <h2 id="mExtraTitle"></h2>
+    <dl class="stats" id="mExtra"></dl>
+    <p class="hint" id="mExtraHint"></p>
+  </div>
+</section>
+
+<section class="page" data-page="body" hidden>
+  <div class="phead"><a class="back" href="#health">‹ Health</a><h2 class="ptitle">Body</h2></div>
+  <div class="card" id="bodyResult">
+    <h2 id="bodyMainLbl">BODY MEASURES</h2>
+    <div class="big" id="bodyBig">--</div>
+    <p class="sub" id="bodySub">Add your height and weight below.</p>
+    <dl class="stats" id="bodyStats"></dl>
+  </div>
+  <div class="card">
+    <h2>YOUR MEASUREMENTS</h2>
+    <form id="bodyForm" class="bodyform" novalidate>
+      <div class="metric-only"><label class="block">Height (cm)
+        <input type="number" id="hCm" min="50" max="250" step="0.1" inputmode="decimal"></label></div>
+      <div class="imperial-only twoin">
+        <label class="block">Height (ft)<input type="number" id="hFt" min="1" max="8" step="1"></label>
+        <label class="block">and (in)<input type="number" id="hIn" min="0" max="11" step="1"></label>
+      </div>
+      <label class="block"><span id="wLbl">Weight (kg)</span>
+        <input type="number" id="wVal" min="20" max="350" step="0.1" inputmode="decimal"></label>
+      <label class="block">Age
+        <input type="number" id="ageVal" min="5" max="120" step="1"></label>
+      <label class="block"><span id="waistLbl">Waist (cm), optional</span>
+        <input type="number" id="waistVal" min="40" max="200" step="0.1" inputmode="decimal"></label>
+      <p class="hint">Measure your waist halfway between your lowest rib and the top of your hip bone, after breathing out normally. Units can be changed in the Watch tab.</p>
+      <div class="row"><button type="submit">Save</button><span class="hint" id="bodyMsg"></span></div>
+    </form>
+  </div>
+  <div class="card">
+    <h2>WHICH MEASURE TO TRUST</h2>
+    <p class="hint">BMI only compares weight with height, so it can't tell muscle from fat. Waist-to-height ratio counts where fat sits, and fat around the middle is the kind linked to heart disease and diabetes, so it predicts health risk better. When you add your waist, it's shown first and BMI is shown below it.</p>
+    <p class="hint">Both are screening guides for adults, not a diagnosis or medical advice. Everything you enter stays on this PC.</p>
   </div>
 </section>
 
@@ -174,6 +267,20 @@
         <option value="arrows">Right / Left arrows</option>
       </select>
     </label>
+    <label class="block">Units
+      <select id="units">
+        <option value="metric">Metric (km, cm, kg)</option>
+        <option value="imperial">Imperial (miles, ft and in, lb)</option>
+      </select>
+    </label>
+    <div class="goals">
+      <label class="block">Daily steps goal
+        <input type="number" id="goalSteps" min="100" max="100000" step="100">
+      </label>
+      <label class="block">Daily calories goal (kcal)
+        <input type="number" id="goalKcal" min="10" max="10000" step="10">
+      </label>
+    </div>
     <label class="block">Blocked apps (comma separated)
       <input type="text" id="blocked" placeholder="Microsoft Teams, Steam">
     </label>

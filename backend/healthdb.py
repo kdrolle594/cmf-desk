@@ -34,6 +34,8 @@ _DATE_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _RANGE_DAYS = {"4w": 28, "3m": 90, "1y": 365, "all": None}
 METRICS = ("steps", "sleep_min", "resting_hr", "spo2", "stress", "deep_min")
 NIGHT_START_H, NIGHT_END_H = 20, 8
+# Stress bands as Nothing X shows them (inclusive).
+STRESS_BANDS = {"relaxed": (1, 29), "normal": (30, 59), "medium": (60, 79), "high": (80, 99)}
 MIN_PREV_DAYS = 5   # a trend change needs this many days in the previous period (as insights)
 
 
@@ -388,6 +390,191 @@ class HealthDB:
                 "avg": avg, "prev_avg": prev_avg, "change": change,
             }
         return result
+
+    # --- Health section: D/W/M/Y metric views -------------------------------
+    def _buckets(self, period: str, d: Date) -> tuple[Date, Date, list[tuple[str, int, int]]]:
+        """(first date, date after the last, [(key, lo_ts, hi_ts)]) for a period holding d.
+        d: 24 hours; w: Monday..Sunday; m: the calendar month by day; y: the year by month."""
+        if period == "d":
+            return d, d + timedelta(days=1), [(f"{h:02d}", self._at(d, h), self._at(d, h + 1)
+                                               if h < 23 else self._at(d + timedelta(days=1)))
+                                              for h in range(24)]
+        if period in ("w", "m"):
+            if period == "w":
+                a = d - timedelta(days=d.weekday())
+                b = a + timedelta(days=7)
+            else:
+                a = d.replace(day=1)
+                b = (a + timedelta(days=32)).replace(day=1)
+            days = [a + timedelta(days=i) for i in range((b - a).days)]
+            return a, b, [(x.isoformat(), *self._day_range(x)) for x in days]
+        if period == "y":
+            a, b = d.replace(month=1, day=1), d.replace(year=d.year + 1, month=1, day=1)
+            months = [d.replace(month=m, day=1) for m in range(1, 13)]
+            ends = months[1:] + [b]
+            return a, b, [(f"{m.year}-{m.month:02d}", self._at(m), self._at(e))
+                          for m, e in zip(months, ends)]
+        raise ValueError(f"unknown period: {period!r}")
+
+    def _range_metric(self, table: str, col: str, lo: int, hi: int,
+                      buckets: list[tuple[str, int, int]]) -> dict:
+        rows = self._q(f"SELECT ts, {col} FROM {table} WHERE ts>=? AND ts<? ORDER BY ts", (lo, hi))
+        per: dict[str, list[int]] = {k: [] for k, _, _ in buckets}
+        for t, v in rows:
+            for k, blo, bhi in buckets:
+                if blo <= t < bhi:
+                    per[k].append(v)
+                    break
+        vals = [v for _, v in rows]
+        return {
+            "bars": [{"key": k, "lo": min(v) if v else None, "hi": max(v) if v else None,
+                      "avg": round(sum(v) / len(v), 1) if v else None} for k, v in per.items()],
+            "avg": round(sum(vals) / len(vals)) if vals else None,
+            "max": max(vals) if vals else None,
+            "min": min(vals) if vals else None,
+            "count": len(vals),
+            "latest": list(rows[-1]) if rows else None,
+        }
+
+    def _day_totals(self, a: Date, b: Date) -> dict[str, dict]:
+        """local date -> {steps, kcal, km} for dates a..b-1 that have activity records."""
+        out: dict[str, dict] = {}
+        for t, steps, dist, cal in self._q("SELECT ts, steps, distance_m, calories FROM activity "
+                                           "WHERE ts>=? AND ts<? ORDER BY ts",
+                                           (self._at(a), self._at(b))):
+            k = self._ldate(t)
+            e = out.setdefault(k, {"steps": 0, "kcal": 0, "km": 0.0})
+            e["steps"] = max(e["steps"], steps)
+            e["kcal"] = cal & 0xFFFF          # the day's last snapshot wins (rows are in order)
+            e["km"] = round(dist / 1000, 2)
+        return out
+
+    def _hourly_kcal(self, d: Date) -> list[int]:
+        out, prev = [0] * 24, 0
+        for t, _, _, cal in self._activity_rows(d):
+            kcal = cal & 0xFFFF
+            out[self._local(t - 1).hour] += max(0, kcal - prev)
+            prev = kcal
+        return out
+
+    def _activity_metric(self, period: str, d: Date, a: Date, b: Date,
+                         buckets: list[tuple[str, int, int]]) -> dict:
+        days = self._day_totals(a, b)
+        if period == "d":
+            steps, kcal = self._hourly(d), self._hourly_kcal(d)
+            bars = [{"key": k, "steps": steps[i], "kcal": kcal[i]}
+                    for i, (k, _, _) in enumerate(buckets)]
+            today = days.get(d.isoformat(), {"steps": 0, "kcal": 0, "km": 0.0})
+            strip_from = d - timedelta(days=6)
+            strip = self._day_totals(strip_from, d + timedelta(days=1))
+            return {"bars": bars, "steps": today["steps"], "kcal": today["kcal"],
+                    "km": today["km"], "has_data": d.isoformat() in days,
+                    "strip": [{"date": (strip_from + timedelta(days=i)).isoformat(),
+                               **strip.get((strip_from + timedelta(days=i)).isoformat(),
+                                           {"steps": 0, "kcal": 0, "km": 0.0})}
+                              for i in range(7)]}
+        if period == "y":
+            bars = []
+            for k, _, _ in buckets:
+                month = [v for dd, v in days.items() if dd.startswith(k)]
+                bars.append({"key": k,
+                             "steps": round(_mean([v["steps"] for v in month])) if month else 0,
+                             "kcal": round(_mean([v["kcal"] for v in month])) if month else 0})
+        else:
+            bars = [{"key": k, "steps": days.get(k, {}).get("steps", 0),
+                     "kcal": days.get(k, {}).get("kcal", 0)} for k, _, _ in buckets]
+        vals = list(days.values())
+        return {"bars": bars, "has_data": bool(vals), "days": len(vals),
+                "steps": sum(v["steps"] for v in vals), "kcal": sum(v["kcal"] for v in vals),
+                "km": round(sum(v["km"] for v in vals), 2),
+                "steps_avg": round(_mean([v["steps"] for v in vals])) if vals else None,
+                "kcal_avg": round(_mean([v["kcal"] for v in vals])) if vals else None}
+
+    def _night_stats(self, a: Date, b: Date) -> tuple[dict[str, dict], dict[str, int]]:
+        """(night date -> stage seconds and awake count, date -> nap seconds) for dates a..b-1."""
+        nights: dict[str, dict] = {}
+        naps: dict[str, int] = {}
+        lo = self._at(a - timedelta(days=1), NIGHT_START_H)
+        for start, wake in self._q("SELECT start, wake FROM sleep_session WHERE start>=? AND "
+                                   "start<? ORDER BY start", (lo, self._at(b))):
+            stages = self._q("SELECT duration_s, stage FROM sleep_stage WHERE session_start=? "
+                             "ORDER BY ts", (start,))
+            key = self._night_key(start)
+            if key is None:
+                k = self._ldate(start)
+                if a.isoformat() <= k < b.isoformat():
+                    secs = sum(dur for dur, st in stages if st in (1, 2, 3)) or (wake - start)
+                    naps[k] = naps.get(k, 0) + secs
+                continue
+            if not (a.isoformat() <= key < b.isoformat()):
+                continue
+            n = nights.setdefault(key, {"deep": 0, "light": 0, "rem": 0, "awake": 0,
+                                        "awake_times": 0})
+            prev = None
+            for dur, st in stages:
+                name = {1: "deep", 2: "light", 3: "rem", 4: "awake"}.get(st)
+                if name:
+                    n[name] += dur
+                if st == 4 and prev != 4:
+                    n["awake_times"] += 1
+                prev = st
+        for n in nights.values():
+            n["asleep"] = n["deep"] + n["light"] + n["rem"]
+        return nights, naps
+
+    def _sleep_metric(self, period: str, a: Date, b: Date,
+                      buckets: list[tuple[str, int, int]]) -> dict:
+        nights, naps = self._night_stats(a, b)
+        nights = {k: v for k, v in nights.items() if v["asleep"] > 0}
+        if period == "y":
+            bars = []
+            for k, _, _ in buckets:
+                ms = [v["asleep"] for dd, v in nights.items() if dd.startswith(k)]
+                bars.append({"key": k, "asleep": round(_mean(ms)) if ms else 0})
+        elif period == "d":
+            bars = []
+        else:
+            bars = [{"key": k, "asleep": nights.get(k, {}).get("asleep", 0)}
+                    for k, _, _ in buckets]
+        vals = list(nights.values())
+        avg = {f: round(_mean([v[f] for v in vals])) for f in
+               ("asleep", "deep", "light", "rem", "awake")} if vals else None
+        if avg is not None:
+            avg["awake_times"] = round(_mean([v["awake_times"] for v in vals]), 1)
+        ratio = None
+        if avg and avg["asleep"]:
+            ratio = {f: round(100 * avg[f] / avg["asleep"]) for f in ("deep", "light", "rem")}
+        return {"bars": bars, "nights": len(vals), "avg": avg, "ratio": ratio,
+                "nap_days": len(naps),
+                "nap_avg": round(_mean(list(naps.values()))) if naps else None}
+
+    def metric(self, kind: str, period: str, date: str) -> dict:
+        """One Health detail screen: kind hr|spo2|stress|sleep|activity over period d|w|m|y
+        holding `date`. Bars are per hour (d), day (w, m) or month (y)."""
+        d = _pdate(date)
+        a, b, buckets = self._buckets(period, d)
+        out: dict = {"kind": kind, "period": period, "date": date,
+                     "from": a.isoformat(), "to": (b - timedelta(days=1)).isoformat()}
+        lo, hi = self._at(a), self._at(b)
+        if kind == "hr":
+            out.update(self._range_metric("heart_rate", "bpm", lo, hi, buckets))
+            r = self._q("SELECT AVG(bpm) FROM resting_hr WHERE ts>=? AND ts<?", (lo, hi))[0][0]
+            out["resting"] = round(r) if r is not None else None
+        elif kind == "spo2":
+            out.update(self._range_metric("spo2", "pct", lo, hi, buckets))
+        elif kind == "stress":
+            out.update(self._range_metric("stress", "value", lo, hi, buckets))
+            vals = [v for v, in self._q("SELECT value FROM stress WHERE ts>=? AND ts<?", (lo, hi))]
+            out["bands"] = {name: (round(100 * sum(1 for v in vals if blo <= v <= bhi)
+                                         / len(vals), 1) if vals else None)
+                            for name, (blo, bhi) in STRESS_BANDS.items()}
+        elif kind == "sleep":
+            out.update(self._sleep_metric(period, a, b, buckets))
+        elif kind == "activity":
+            out.update(self._activity_metric(period, d, a, b, buckets))
+        else:
+            raise ValueError(f"unknown kind: {kind!r}")
+        return out
 
     # --- PC activity --------------------------------------------------------
     def set_pc_activity(self, night: str, ts: int) -> None:

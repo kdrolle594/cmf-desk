@@ -253,3 +253,114 @@ export function evidence(svg, ev) {
     });
   }
 }
+
+// ---------------- Health section (D/W/M/Y views) ----------------
+const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// Axis label and tooltip name for one bucket key ("09", "2026-12-07" or "2026-12").
+export function bucketLabel(period, key) {
+  if (period === "d") return key + ":00";
+  if (period === "y") return MON[+key.slice(5, 7) - 1];
+  const d = new Date(key + "T12:00:00");
+  return period === "w" ? WD[d.getDay()] : String(d.getDate());
+}
+export function bucketName(period, key) {
+  if (period === "d") return `${key}:00–${String((+key + 1) % 24).padStart(2, "0")}:00`;
+  if (period === "y") return `${MON[+key.slice(5, 7) - 1]} ${key.slice(0, 4)}`;
+  return new Date(key + "T12:00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+}
+// Which buckets get an axis label: every 6 hours, every weekday, every 7th day, every month.
+const labelled = (period, i) => (period === "d" ? i % 6 === 0 : period === "m" ? i % 7 === 0 : true);
+
+// Shared frame for the Health bar charts. ticks: y values (first = bottom). Returns the scale.
+function barFrame(svg, n, period, keys, ticks, fmtTick, W, H, small) {
+  const L = small ? 4 : 44, R = 6, T = 8, B = small ? 4 : 26;
+  const lo = ticks[0], hi = ticks[ticks.length - 1];
+  const y = (v) => H - B - ((Math.min(Math.max(v, lo), hi) - lo) / (hi - lo)) * (H - B - T);
+  const cw = (W - L - R) / n;
+  if (!small) {
+    ticks.forEach((v) => {
+      el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v === lo ? COL.axis : COL.grid }, svg);
+      el("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end" }, svg, fmtTick(v));
+    });
+    keys.forEach((k, i) => {
+      if (labelled(period, i))
+        el("text", { x: L + i * cw + cw / 2, y: H - 6, "text-anchor": "middle" }, svg, bucketLabel(period, k));
+    });
+  } else {
+    el("line", { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: COL.axis, "stroke-dasharray": "2 4" }, svg);
+  }
+  return { L, R, T, B, cw, y };
+}
+
+function pill(svg, x, w, y1, y2, fill) {
+  const h = Math.max(w, y2 - y1), top = y1 - (h - (y2 - y1)) / 2;
+  return el("rect", { x, y: top, width: w, height: h, rx: w / 2, fill }, svg);
+}
+
+// Bars that span each bucket's lowest..highest reading (heart rate, SpO2, stress).
+// bars: [{key, lo, hi, avg}]; opts: {ticks, fmt, unit, small}
+export function rangeBars(svg, period, bars, opts) {
+  const W = opts.small ? 300 : 900, H = opts.small ? 90 : 260;
+  clear(svg, W, H, opts.label || "Range of readings");
+  const f = opts.fmt || fmt;
+  const { L, cw, y } = barFrame(svg, bars.length, period, bars.map((b) => b.key), opts.ticks, f, W, H, opts.small);
+  const bw = Math.max(2, Math.min(14, cw * 0.45));
+  bars.forEach((b, i) => {
+    if (b.lo == null) return;
+    const x = L + i * cw + (cw - bw) / 2;
+    const p = pill(svg, x, bw, y(b.hi), y(b.lo), COL.fg);
+    tip(p, `${bucketName(period, b.key)}: ${b.lo === b.hi ? f(b.lo) : `${f(b.lo)}–${f(b.hi)}`}${opts.unit || ""}` +
+      (b.lo !== b.hi ? `, average ${f(b.avg)}${opts.unit || ""}` : ""));
+  });
+}
+
+// Bars from zero (steps, calories, hours asleep). opts: {field, ticks, fmt, unit, goal, small}
+export function valueBars(svg, period, bars, opts) {
+  const W = opts.small ? 300 : 900, H = opts.small ? 90 : 240;
+  clear(svg, W, H, opts.label || "Values");
+  const f = opts.fmt || fmt;
+  const { L, R, cw, y } = barFrame(svg, bars.length, period, bars.map((b) => b.key), opts.ticks, f, W, H, opts.small);
+  if (opts.goal && !opts.small && opts.goal <= opts.ticks[opts.ticks.length - 1]) {
+    const gy = y(opts.goal);
+    el("line", { x1: L, x2: W - R, y1: gy, y2: gy, stroke: COL.red, "stroke-dasharray": "4 4" }, svg);
+    el("text", { x: W - R, y: gy - 6, "text-anchor": "end", class: "nowlbl" }, svg, "goal " + f(opts.goal));
+  }
+  const bw = Math.max(2, Math.min(14, cw * 0.45));
+  bars.forEach((b, i) => {
+    const v = b[opts.field];
+    if (!v) return;
+    const x = L + i * cw + (cw - bw) / 2;
+    tip(pill(svg, x, bw, y(v), y(opts.ticks[0]), COL.fg), `${bucketName(period, b.key)}: ${f(v)}${opts.unit || ""}`);
+  });
+}
+
+// Fixed axes like Nothing X's, widened only when a reading falls outside them.
+export function axisTicks(kind, lo, hi) {
+  if (kind === "hr") { const top = Math.max(200, Math.ceil((hi || 0) / 50) * 50); return range0(0, top, 50); }
+  if (kind === "spo2") { const b = Math.min(80, Math.floor((lo ?? 80) / 10) * 10); return range0(b, 100, b < 80 ? 10 : 10); }
+  if (kind === "stress") return [0, 25, 50, 75, 100];
+  if (kind === "sleep") { const top = Math.max(12, Math.ceil((hi || 0) / 3) * 3); return range0(0, top, 3); }
+  return stepTicks(hi || 0);
+}
+function range0(a, b, s) { const o = []; for (let v = a; v <= b; v += s) o.push(v); return o; }
+
+// Concentric progress rings. items: [{value, goal, color, name}] outermost first.
+export function rings(svg, items, size = 160, small = false) {
+  clear(svg, size, size, items.map((i) => `${i.name} ${fmt(i.value)} of ${fmt(i.goal)}`).join(", "));
+  const c = size / 2, sw = small ? 5 : 14, gap = small ? 2 : 6;
+  items.forEach((it, i) => {
+    const r = c - sw / 2 - i * (sw + gap) - 1;
+    if (r <= sw) return;
+    el("circle", { cx: c, cy: c, r, fill: "none", stroke: "#262626", "stroke-width": sw }, svg);
+    const frac = it.goal > 0 ? Math.min(1, it.value / it.goal) : 0;
+    if (frac > 0) {
+      const len = 2 * Math.PI * r;
+      const arc = el("circle", { cx: c, cy: c, r, fill: "none", stroke: it.color, "stroke-width": sw,
+        "stroke-linecap": "round", "stroke-dasharray": `${len * frac} ${len}`,
+        transform: `rotate(-90 ${c} ${c})` }, svg);
+      tip(arc, `${it.name}: ${fmt(it.value)} of ${fmt(it.goal)}`);
+    }
+  });
+}
