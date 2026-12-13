@@ -32,7 +32,7 @@ JS PWA.
 
 ---
 
-- [x] **Task 1: Probe.** `GET /api/gsensor` + `gsensor_probe.py` (stdlib, read-only, logs to the project's `curl-logs` folder).
+- [x] **Task 1: Probe.** `GET /api/gsensor` + `gsensor_probe.py` (stdlib, read-only, logs to `%APPDATA%\CMFDesk`).
 - [x] **Task 2: `gsensor.py`.** `parse`, `Poller`. Tests: `tests/test_gsensor.py`.
 - [x] **Task 3: `reps.py`.** `angle_between`, `RepCounter`, `CurlCounter`. Tests on synthetic 5 Hz curl traces
   (normal, slow, fast, noisy, short range, still, half reps): `tests/test_reps.py`.
