@@ -556,3 +556,35 @@ def test_slides_cross_origin_rejected(fake):
     c = TestClient(server.app, base_url=BASE)
     r = c.post("/api/slides", json={"on": True}, headers={"Origin": "http://evil.example"})
     assert r.status_code == 403 and server.slides.on is False
+
+
+# ---- Health section (phase 1) ----
+def test_health_metric_empty(c):
+    r = c.get("/api/health/metric", params={"kind": "hr", "period": "w", "date": "2026-12-12"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["from"] == "2026-12-07" and len(body["bars"]) == 7 and body["avg"] is None
+
+
+def test_health_metric_defaults_to_today(c):
+    r = c.get("/api/health/metric", params={"kind": "activity", "period": "d"})
+    assert r.status_code == 200 and len(r.json()["strip"]) == 7
+
+
+@pytest.mark.parametrize("params", [
+    {"kind": "pulse", "period": "d"},
+    {"kind": "hr", "period": "q"},
+    {"kind": "hr"},
+    {"kind": "sleep", "period": "w", "date": "12-12-2026"},
+])
+def test_health_metric_bad_input_400(c, params):
+    assert c.get("/api/health/metric", params=params).status_code == 400
+
+
+def test_goal_settings_round_trip(c, cfg_file):
+    s = c.get("/api/status").json()["settings"]
+    assert (s["goal_steps"], s["goal_kcal"]) == (5000, 400)
+    assert c.post("/api/settings", json={"goal_steps": 8000, "goal_kcal": 500}).status_code == 200
+    s = c.get("/api/status").json()["settings"]
+    assert (s["goal_steps"], s["goal_kcal"]) == (8000, 500)
+    assert c.post("/api/settings", json={"goal_steps": 5}).status_code == 422

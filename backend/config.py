@@ -28,7 +28,8 @@ NEWS_DEFAULTS = {
 
 DEFAULTS = {"devices": {}, "last_address": None, "forward_notifications": True,
             "media_control": True, "blocked_apps": [], "weather_city": None,
-            "watch_approvals": True, "slide_keys": "page", "news": NEWS_DEFAULTS}
+            "watch_approvals": True, "slide_keys": "page", "goal_steps": 5000, "goal_kcal": 400,
+            "news": NEWS_DEFAULTS}
 
 
 def load() -> dict:

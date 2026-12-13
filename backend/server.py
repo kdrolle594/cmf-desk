@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import time
 
@@ -397,6 +397,8 @@ class Settings(BaseModel):
     blocked_apps: list[str] | None = None
     watch_approvals: bool | None = None
     slide_keys: Literal["page", "arrows"] | None = None
+    goal_steps: int | None = Field(None, ge=100, le=100_000)
+    goal_kcal: int | None = Field(None, ge=10, le=10_000)
 
 
 class SlidesReq(BaseModel):
@@ -415,7 +417,8 @@ async def status():
     return {"state": watch.state, "info": watch.info, "address": cfg.get("last_address"),
             "last_sync": db.last_sync(), "slides": slides.state(),
             "settings": {k: cfg[k] for k in ("forward_notifications", "media_control", "blocked_apps",
-                                                  "watch_approvals", "slide_keys")}}
+                                                  "watch_approvals", "slide_keys", "goal_steps",
+                                                  "goal_kcal")}}
 
 
 @app.get("/api/scan")
@@ -514,6 +517,13 @@ async def health_compare(date: str | None = None,
 @app.get("/api/health/sleep")
 async def health_sleep(date: str | None = None):
     return _bad(db.night, date)
+
+
+@app.get("/api/health/metric")
+async def health_metric(kind: str | None = None, period: str | None = None,
+                        date: str | None = None):
+    """One Health detail screen: kind hr|spo2|stress|sleep|activity, period d|w|m|y."""
+    return _bad(db.metric, kind, period, date or _today())
 
 
 @app.get("/api/health/trends")
