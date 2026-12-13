@@ -19,6 +19,7 @@
     <a href="#sleep" data-tab="sleep">Sleep</a>
     <a href="#trends" data-tab="trends">Trends</a>
     <a href="#news" data-tab="news">News</a>
+    <a href="#workout" data-tab="workout">Workout</a>
     <a href="#watch" data-tab="watch">Watch</a>
   </nav>
   <div class="status">
@@ -125,6 +126,40 @@
       <button>ADD</button>
     </form>
     <p class="hint" id="newsAddMsg" hidden></p>
+  </div>
+</section>
+
+<section class="page" data-page="workout" hidden>
+  <div class="card">
+    <h2>CURLS</h2>
+    <div class="top">
+      <div>
+        <div class="big" id="wkCount">0</div>
+        <div class="sub" id="wkStatus"></div>
+      </div>
+      <div class="wkctl">
+        <label class="block">Target reps (optional)
+          <input type="number" id="wkTarget" min="1" max="200" placeholder="e.g. 12">
+        </label>
+        <div class="row">
+          <button id="wkStart">START</button>
+          <button id="wkStop" class="ghost" disabled>STOP</button>
+        </div>
+        <div class="row">
+          <button id="wkMinus" class="ghost" disabled aria-label="Remove one rep">&minus;1</button>
+          <button id="wkPlus" class="ghost" disabled aria-label="Add one rep">+1</button>
+        </div>
+      </div>
+    </div>
+    <svg class="wkspark" viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-label="Forearm angle over the last 30 seconds">
+      <polyline id="wkSpark" points="" fill="none" stroke="currentColor" stroke-width="2"></polyline>
+    </svg>
+    <p class="hint">Start with your arm straight down and still for a second. CMF Desk reads the watch about 5 times a second, and the watch buzzes when you reach the target.</p>
+    <p class="hint" id="wkMsg" hidden></p>
+  </div>
+  <div class="card">
+    <div class="top"><h2>TODAY</h2><span class="synced" id="wkRest"></span></div>
+    <ul class="wksets" id="wkSets"></ul>
   </div>
 </section>
 

@@ -20,8 +20,9 @@ from pydantic import BaseModel
 
 import time
 
-from . import config, insights, media, news, newsfeeds, notifications, nowplaying, pcactivity, weather
+from . import config, gsensor, insights, media, news, newsfeeds, notifications, nowplaying, pcactivity, weather
 from .slides import SlideRemote
+from .workouts import EXERCISES, SetStore, Workout
 from .approvals import PHRASES, Approvals, load_key, sign
 from .healthdb import HealthDB
 from .podcastplayer import PodcastPlayer
@@ -38,7 +39,8 @@ async def broadcast(event: dict) -> None:
     # news_state and the watch's news acks (one per 5 s tick) are frequent; keep them out of
     # the replay log so a new page still gets recent lines. Pages read GET /api/news.
     # slides events too: a replayed old state could undo the fresh status a new page reads.
-    if event["type"] not in ("news_state", "news", "slides"):
+    # workout events come 5 times a second during a set and are live state only.
+    if event["type"] not in ("news_state", "news", "slides", "workout"):
         event_log.append(event)
         del event_log[:-100]
     syncer.handle_event(event)
@@ -90,6 +92,42 @@ syncer = Syncer(watch, db)
 sync_wake = asyncio.Event()
 last_snapshot: nowplaying.Snapshot | None = None
 slides = SlideRemote()                 # slide mode is never saved: it starts off
+workout = Workout(SetStore(Path(os.getenv("CMFDESK_WORKOUT_DB") or DB_PATH.parent / "workouts.db")))
+
+
+def _on_gsensor(sample: gsensor.Sample) -> None:
+    _spawn(handle_gsensor(sample))
+
+
+def _on_gsensor_status(_status: str) -> None:
+    _spawn(broadcast_workout())
+
+
+# The watch is only polled while a curl set is running.
+gpoll = gsensor.Poller(watch.shell_query, _on_gsensor, _on_gsensor_status)
+
+
+def workout_state() -> dict:
+    return {**workout.state(), "sensor": gpoll.status}
+
+
+async def broadcast_workout() -> None:
+    await broadcast({"type": "workout", **workout_state()})
+
+
+async def handle_gsensor(sample: gsensor.Sample) -> None:
+    t, x, y, z = sample
+    workout.feed(t, x, y, z)
+    await _check_target()
+    await broadcast_workout()
+
+
+async def _check_target() -> None:
+    if workout.reached_target() and watch.state == "connected":
+        try:
+            await watch.notify("CMF Desk", f"{workout.reps} {EXERCISES[workout.exercise]} done")
+        except Exception as e:
+            log.warning("target notification failed: %s", e)
 
 
 async def push_music(s: nowplaying.Snapshot) -> None:
@@ -356,6 +394,7 @@ async def lifespan(_app: FastAPI):
     yield
     for t in tasks:
         t.cancel()
+    await gpoll.stop()
     await watch.disconnect()
 
 
@@ -403,6 +442,14 @@ class SlidesReq(BaseModel):
     on: bool
 
 
+class WorkoutStartReq(BaseModel):
+    target: int | None = None
+
+
+class WorkoutAdjustReq(BaseModel):
+    delta: Literal[-1, 1]
+
+
 class ApprovalReq(BaseModel):
     tool: str
     summary: str = ""
@@ -413,7 +460,7 @@ class ApprovalReq(BaseModel):
 async def status():
     cfg = config.load()
     return {"state": watch.state, "info": watch.info, "address": cfg.get("last_address"),
-            "last_sync": db.last_sync(), "slides": slides.state(),
+            "last_sync": db.last_sync(), "slides": slides.state(), "workout": workout_state(),
             "settings": {k: cfg[k] for k in ("forward_notifications", "media_control", "blocked_apps",
                                                   "watch_approvals", "slide_keys")}}
 
@@ -646,6 +693,56 @@ async def approval(req: ApprovalReq, request: Request):
 async def slide_mode(req: SlidesReq):
     """Slide remote on/off (the Watch tab and the tray menu)."""
     return await set_slide_mode(req.on)
+
+
+@app.get("/api/gsensor")
+async def gsensor_read():
+    """One raw accelerometer reply (read-only shell query), for gsensor_probe.py."""
+    if watch.state != "connected":
+        raise HTTPException(409, "The watch isn't connected.")
+    began = time.monotonic()
+    try:
+        raw = await watch.shell_query(gsensor.QUERY)
+    except Exception as e:
+        raise HTTPException(502, f"The watch didn't answer: {e}")
+    return {"raw": raw, "parsed": gsensor.parse(raw), "ms": round((time.monotonic() - began) * 1000)}
+
+
+@app.get("/api/workout")
+async def workout_get():
+    return {**workout_state(), "sets": workout.store.day(Date.today())}
+
+
+@app.post("/api/workout/start")
+async def workout_start(req: WorkoutStartReq):
+    """Start a curl set: CMF Desk polls the watch accelerometer until it stops."""
+    if workout.active:
+        raise HTTPException(409, "A set is already running.")
+    if watch.state != "connected":
+        raise HTTPException(409, "Connect the watch first.")
+    workout.start(req.target)
+    gpoll.start()
+    await broadcast_workout()
+    return workout_state()
+
+
+@app.post("/api/workout/stop")
+async def workout_stop():
+    await gpoll.stop()
+    saved = workout.stop()
+    await broadcast_workout()
+    return {**workout_state(), "saved": saved, "sets": workout.store.day(Date.today())}
+
+
+@app.post("/api/workout/adjust")
+async def workout_adjust(req: WorkoutAdjustReq):
+    """Fix a miscount by one rep."""
+    if not workout.active:
+        raise HTTPException(409, "No set is running.")
+    workout.adjust(req.delta)
+    await _check_target()
+    await broadcast_workout()
+    return workout_state()
 
 
 @app.post("/api/settings")

@@ -20,6 +20,7 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
   Today, Sleep and Trends tabs with local insights
 - Approve or deny Claude Code permission prompts from the watch with a quick reply
 - Slide remote: the watch's music buttons and crown move slides during a presentation
+- Curl counter: counts dumbbell curls live from the watch accelerometer (Workout tab)
 - Tray icon with Open / Sync now / Start with Windows / Approve from watch / Slide remote / Quit, and a reminder if the watch
   hasn't synced in 2 days
 
@@ -118,6 +119,17 @@ The keys go to whichever window has focus. **Slide keys** in the settings picks 
 (what USB clickers send, the default) or Right / Left arrows. Slide remote always starts off when
 CMF Desk starts, so it can't take over the music buttons by accident.
 
+## Curl counter
+Counts dumbbell curls from the watch's accelerometer, on the arm that wears the watch.
+1. Connect the watch and open the **Workout** tab. Optionally type a target.
+2. Let your arm hang straight and still, then press **Start**. The first second sets the "arm straight" position.
+3. Curl. The count goes up at the bottom of each rep. The watch buzzes when you reach the target.
+4. **−1 / +1** fix a miscount. **Stop** saves the set to today's list and starts a rest timer.
+
+CMF Desk reads the accelerometer with the read-only `AT GETGSENSOR` query, about 5 times a second,
+and only while a set is running. To check what your watch sends, run `python gsensor_probe.py` with
+CMF Desk running; it logs 20 s of readings to `%APPDATA%\CMFDesk\gsensor-<time>.log`.
+
 ## Pairing notes
 - First pairing asks the watch for its secret over the "shell" channel (`AT GETSECRET`). This is the same flow Gadgetbridge uses.
 - If pairing fails, the watch is probably still bonded to Nothing X. Unpair it in Nothing X (or factory reset the watch), then try again.
@@ -137,6 +149,8 @@ CMF Desk starts, so it can't take over the music buttons by accident.
 | `backend/insights.py` | Local insight rules for the Trends tab |
 | `backend/tray.py`, `pcactivity.py` | Tray icon, Start with Windows, last-PC-use time per night |
 | `backend/slides.py` | Slide remote: watch music buttons to Page Up / Page Down (or arrows) and black screen |
+| `backend/gsensor.py`, `reps.py`, `workouts.py` | Curl counter: accelerometer polling, rep counting, saved sets |
+| `gsensor_probe.py` | Read-only accelerometer probe through the running app |
 | `backend/approvals.py`, `claude_hook.py` | Watch quick-reply approvals for Claude Code prompts, and the hook script |
 | `web/` | The PWA: UI, manifest and service worker |
 | `scan.py` | Standalone BLE scanner/debug tool |

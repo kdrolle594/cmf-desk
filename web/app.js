@@ -2,6 +2,7 @@ const API = location.origin.startsWith("http://localhost") || location.origin.st
   ? "" : "http://localhost:8765";
 import * as health from "./health.js";
 import * as news from "./news.js";
+import * as workout from "./workout.js";
 import { clock } from "./charts.js";
 
 const $ = (s) => document.querySelector(s);
@@ -65,6 +66,7 @@ function handle(e) {
       health.refresh(currentTab());
       break;
     case "news_state": case "news_cmd": news.handle(e); break;
+    case "workout": workout.handle(e); break;
     case "slides": setSlides(e); log(e.on ? (e.blank ? "slide remote: screen black" : "slide remote on") : "slide remote off"); break;
   }
 }
@@ -82,7 +84,7 @@ function setSynced(ts, busy = false) {
 }
 
 // ---- tabs (location.hash) ----
-const TABS = ["today", "sleep", "trends", "news", "watch"];
+const TABS = ["today", "sleep", "trends", "news", "workout", "watch"];
 function currentTab() {
   const t = location.hash.slice(1);
   return TABS.includes(t) ? t : "today";
@@ -94,6 +96,7 @@ function showTab() {
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === t));
   health.refresh(t);
   if (t === "news") news.show();
+  if (t === "workout") workout.show();
 }
 window.addEventListener("hashchange", showTab);
 
@@ -194,5 +197,6 @@ $("#slideRemote").onchange = async () => {
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 health.init(api);
 news.init(api, wsSend);
+workout.init(api, clock);
 showTab();
 connectWS();
