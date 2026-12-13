@@ -152,7 +152,8 @@ def test_rest_runs_out_and_next_set_starts(w, monkeypatch):
     cues = [(e["cue"], e["text"]) for e in events if e["type"] == "workout_cue"]
     assert cues == [
         ("set_done", "Set 1 done. 2 curls at 20 pounds each. Rest 1 second."),
-        ("rest_over", "Rest over. Set 2 of 2. Arm down, then go."),
+        ("rest_over", "Rest over. Arm down for set 2 of 2."),
+        ("go", "Go."),
         ("workout_done", "Set 2 done. 2 curls. Workout done. 2 sets, 4 curls."),
     ]
     assert w["notify"] == [("CMF Desk", "Set 1 done: 2 curls"), ("CMF Desk", "Set 2 of 2: go"),

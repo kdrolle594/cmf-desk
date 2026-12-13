@@ -24,7 +24,7 @@ export function setNoLine(w) {
 /** One line under the count: what the workout is doing right now. */
 export function statusLine(w) {
   if (w.phase === "resting") {
-    return w.rest_left != null ? "The next set starts when the rest ends."
+    return w.rest_left != null ? "Counting starts when the timer reaches 0:00. Arm down."
       : "Press Start next set when you're ready.";
   }
   if (!w.active) return "Set your plan, then press Start workout.";
@@ -258,6 +258,6 @@ function speak(text) {
 
 function cue(e) {
   if (!$("#wkVoice").checked) return;
-  beep(e.cue === "rest_over" ? 2 : 1);
+  beep(e.cue === "go" ? 2 : 1);
   setTimeout(() => speak(e.text), 450);
 }

@@ -18,7 +18,7 @@ eq(statusLine({ active: true, phase: "lifting", sensor: "waiting" }), "Waiting f
 eq(statusLine({ active: true, phase: "lifting", sensor: "reading", calibrating: true }), "Hold your arm straight and still…", "calibrating");
 eq(statusLine({ active: true, phase: "lifting", sensor: "reading", target: 12, weight: 25, unit: "lb" }), "Target 12 · 25 lb each", "target");
 eq(statusLine({ active: true, phase: "lifting", sensor: "reading" }), "Counting", "counting");
-eq(statusLine({ active: false, phase: "resting", rest_left: 40 }), "The next set starts when the rest ends.", "resting");
+eq(statusLine({ active: false, phase: "resting", rest_left: 40 }), "Counting starts when the timer reaches 0:00. Arm down.", "resting");
 eq(statusLine({ active: false, phase: "resting", rest_left: null }), "Press Start next set when you're ready.", "resting no timer");
 
 eq(setNoLine({ phase: "lifting", set_no: 2, sets: 3 }), "SET 2 OF 3", "set no");

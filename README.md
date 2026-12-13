@@ -129,8 +129,9 @@ reads the arm that wears the watch, the weight is per dumbbell, and the total li
    sets the "arm straight" position.
 3. Curl. The count goes up at the bottom of each rep. When a set reaches its reps it ends by
    itself: CMF Desk says "Set 1 done. 12 curls at 25 pounds each. Rest 60 seconds." and the watch buzzes.
-4. The rest counts down. CMF Desk says "10 seconds" near the end, then "Rest over. Set 2 of 3", the
-   watch buzzes, and the next set starts counting 3 seconds later. **Start next set** skips the rest.
+4. The rest counts down. CMF Desk says "10 seconds", then at 3 seconds "Rest over. Arm down for set 2
+   of 3". At 0:00 it beeps twice, says "Go", the watch buzzes and counting starts, so a curl started at
+   0:00 counts. **Start next set** skips the rest.
 5. After the last set it says "Workout done" with the total.
 
 - **−1 / +1** fix a miscount. **Finish set** ends a set early (and is how sets end when Reps per set

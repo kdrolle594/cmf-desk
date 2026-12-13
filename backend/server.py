@@ -130,7 +130,7 @@ async def _check_target() -> None:
 
 
 REST_WARN_S = 10      # say "10 seconds" this long before a rest ends
-READY_S = 3           # time to get the arm down after "rest over" before counting starts
+READY_S = 3           # "rest over, arm down" comes this long before the rest ends; counting starts at 0:00
 rest_task: asyncio.Task | None = None
 
 
@@ -193,15 +193,20 @@ async def _rest() -> None:
     if left > REST_WARN_S + 2:
         await asyncio.sleep(left - REST_WARN_S)
         await cue("rest_soon", f"{REST_WARN_S} seconds.")
-    await asyncio.sleep(workout.rest_left() or 0)
+    left = workout.rest_left() or 0
+    if left > READY_S:
+        await asyncio.sleep(left - READY_S)
     if workout.phase != "resting":
         return
     nxt = workout.set_no + 1
-    await cue("rest_over", f"Rest over. Set {nxt} of {workout.sets}. Arm down, then go.")
+    await cue("rest_over", f"Rest over. Arm down for set {nxt} of {workout.sets}.")
+    await asyncio.sleep(workout.rest_left() or 0)
+    if workout.phase != "resting":
+        return
+    # Counting starts exactly when the timer shows 0:00, so a curl started at 0:00 counts.
+    await _begin_set()
+    await cue("go", "Go.")
     await _buzz(f"Set {nxt} of {workout.sets}: go")
-    await asyncio.sleep(READY_S)
-    if workout.phase == "resting":
-        await _begin_set()
 
 
 async def push_music(s: nowplaying.Snapshot) -> None:
