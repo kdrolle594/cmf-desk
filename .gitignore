@@ -5,6 +5,9 @@ __pycache__/
 .playwright-mcp/
 .superpowers/
 
+# Curl counter recordings (your own watch readings; attach them by hand when asked)
+curl-logs/
+
 # Reverse-engineering tools and APKs (large, third-party)
 tools/
 *.apkm

@@ -8,7 +8,7 @@ Usage (CMF Desk running, watch connected):
   python gsensor_probe.py            # 20 s
   python gsensor_probe.py 30         # 30 s
 Hold the watch still for 5 s, then do 5 slow curls. Run it again with the watch screen off.
-Everything is also written to %APPDATA%/CMFDesk/gsensor-<time>.log.
+Everything is also written to curl-logs/gsensor-<time>.log in this folder.
 """
 import json
 import sys
@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 
-from backend import config
+from pathlib import Path
 
 URL = "http://127.0.0.1:8765/api/gsensor"
 
@@ -28,8 +28,9 @@ def read() -> dict:
 
 def main() -> None:
     secs = float(sys.argv[1]) if len(sys.argv) > 1 else 20.0
-    config.DIR.mkdir(parents=True, exist_ok=True)
-    path = config.DIR / f"gsensor-{time.strftime('%Y%m%d-%H%M%S')}.log"
+    folder = Path(__file__).resolve().parent / "curl-logs"
+    folder.mkdir(exist_ok=True)
+    path = folder / f"gsensor-{time.strftime('%Y%m%d-%H%M%S')}.log"
     out = open(path, "a", encoding="utf-8")
 
     def emit(line: str) -> None:

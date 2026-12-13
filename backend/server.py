@@ -94,7 +94,7 @@ sync_wake = asyncio.Event()
 last_snapshot: nowplaying.Snapshot | None = None
 slides = SlideRemote()                 # slide mode is never saved: it starts off
 workout = Workout(SetStore(Path(os.getenv("CMFDESK_WORKOUT_DB") or DB_PATH.parent / "workouts.db")),
-                  trace_dir=DB_PATH.parent / "curl-logs")
+                  trace_dir=Path(__file__).resolve().parent.parent / "curl-logs")  # in the project folder
 
 
 def _on_gsensor(sample: gsensor.Sample) -> None:
