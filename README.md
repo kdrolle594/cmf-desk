@@ -16,8 +16,13 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
 - Weather on the watch (today, 24 hours, 6 days) for a city you type in Settings, from Open-Meteo (no account needed)
 - Find watch, sync time, test notification
 - Health: steps, heart rate, SpO2, stress and sleep synced from the watch every 30 minutes
-  and on connect, stored only on this PC (`%APPDATA%\CMFDesk\health.db`), shown in the
-  Today, Sleep and Trends tabs with local insights
+  and on connect, stored only on this PC (`%APPDATA%\CMFDesk\health.db`). The Health tab
+  shows cards for today's activity (steps and calorie rings), heart rate, blood oxygen, sleep and
+  stress; each opens a detail screen with day, week, month and year views and a calendar. Step and
+  calorie goals and metric or imperial units (km or miles, cm or ft and in, kg or lb) are set in
+  the Watch tab. A Body screen takes your height, weight, age and optional waist and shows your
+  waist-to-height ratio (shown first, because it counts where fat sits) and BMI, as screening
+  guides, not medical advice. Trends shows longer-term charts and local insights
 - Approve or deny Claude Code permission prompts from the watch with a quick reply
 - Slide remote: the watch's music buttons and crown move slides during a presentation
 - Curl counter: counts dumbbell curls live from the watch accelerometer, in sets with weight and rest
@@ -173,6 +178,7 @@ CMF Desk running; it logs 20 s of readings to `%APPDATA%\CMFDesk\gsensor-<time>.
 | `backend/approvals.py`, `claude_hook.py` | Watch quick-reply approvals for Claude Code prompts, and the hook script |
 | `web/` | The PWA: UI, manifest and service worker |
 | `scan.py` | Standalone BLE scanner/debug tool |
+| `health_check.py` | Read-only report of synced health data: packet counts and dates, hex of packets not decoded yet, the day's activity records (`python health_check.py [--date YYYY-MM-DD]`) |
 | `make_shortcut.py` | Puts a CMF Desk shortcut on the desktop (Windows .lnk, Linux .desktop) |
 | `tests/` | Tests with a simulated watch: `pip install -r requirements-dev.txt`, then `python -m pytest tests` |
 

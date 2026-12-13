@@ -84,16 +84,19 @@ function setSynced(ts, busy = false) {
 }
 
 // ---- tabs (location.hash) ----
-const TABS = ["today", "sleep", "trends", "news", "workout", "watch"];
+// "#health/sleep" shows the sleep page; the Health link stays lit on every health page.
+const TABS = [...health.ROUTES, "trends", "news", "workout", "watch"];
 function currentTab() {
   const t = location.hash.slice(1);
-  return TABS.includes(t) ? t : "today";
+  if (health.ALIASES[t]) { history.replaceState(null, "", "#" + health.ALIASES[t]); return health.ALIASES[t]; }
+  return TABS.includes(t) ? t : "health";
 }
 function showTab() {
-  const t = currentTab();
+  const t = currentTab(), page = health.pageFor(t), top = t.split("/")[0];
   // inert: the News page stays laid out off-screen when hidden (style.css); keep it out of tab order
-  document.querySelectorAll("[data-page]").forEach((p) => { p.hidden = p.inert = p.dataset.page !== t; });
-  document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === t));
+  document.querySelectorAll("[data-page]").forEach((p) => { p.hidden = p.inert = p.dataset.page !== page; });
+  document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === top));
+  if (top === "health") window.scrollTo(0, 0);
   health.refresh(t);
   if (t === "news") news.show();
   if (t === "workout") workout.show();
@@ -121,6 +124,9 @@ async function refresh() {
   $("#slideKeys").value = s.settings.slide_keys;
   setSlides(s.slides);
   $("#blocked").value = s.settings.blocked_apps.join(", ");
+  $("#goalSteps").value = s.settings.goal_steps;
+  $("#goalKcal").value = s.settings.goal_kcal;
+  $("#units").value = s.settings.units || "metric";
   showWeather(await api("/api/weather"));
 }
 
@@ -188,6 +194,24 @@ const saveSettings = () => api("/api/settings", {
 ["#fwdNotif", "#mediaCtl", "#watchApprove"].forEach((s) => ($(s).onchange = saveSettings));
 $("#blocked").onchange = saveSettings;
 $("#slideKeys").onchange = saveSettings;
+$("#units").onchange = async () => {
+  try {
+    await api("/api/settings", { units: $("#units").value });
+    log(`units set to ${$("#units").value}`);
+  } catch (err) { log(err.message); }
+};
+// Step and calorie goals: saved on their own so a half-typed number never blocks the other settings.
+for (const [sel, key] of [["#goalSteps", "goal_steps"], ["#goalKcal", "goal_kcal"]]) {
+  $(sel).onchange = async (e) => {
+    const box = e.target;
+    if (!box.checkValidity() || !box.value) { box.reportValidity(); return; }
+    try {
+      await api("/api/settings", { [key]: Math.round(+box.value) });
+      log(`${key === "goal_steps" ? "step" : "calorie"} goal set to ${Math.round(+box.value)}`);
+      if (currentTab().startsWith("health")) health.refresh(currentTab());
+    } catch (err) { log(err.message); }
+  };
+}
 $("#slideRemote").onchange = async () => {
   const box = $("#slideRemote");
   try { setSlides(await api("/api/slides", { on: box.checked })); }
