@@ -125,7 +125,8 @@ function message(text, isErr = false) {
 
 function render(w) {
   state = w;
-  const inWorkout = w.phase && w.phase !== "idle";
+  // A server from before sets sends no phase: then "active" is the only sign of a workout.
+  const inWorkout = w.phase ? w.phase !== "idle" : !!w.active;
   restEnd = w.phase === "resting" && w.rest_left != null ? performance.now() + w.rest_left * 1000 : null;
   if (w.active) $("#wkCount").textContent = w.reps ?? 0;
   else if (!restEnd && w.phase !== "resting") $("#wkCount").textContent = w.reps ?? 0;

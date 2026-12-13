@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import pytest
 
@@ -73,3 +74,23 @@ def test_poller_waits_on_errors(monkeypatch):
     statuses, samples, running = asyncio.run(run())
     assert running and samples == []
     assert statuses == ["waiting", "stopped"]
+
+
+def test_stop_does_not_wait_on_a_stuck_query():
+    async def slow_to_cancel(_cmd):
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            await asyncio.sleep(1.5)     # a Bluetooth write that takes a while to give up
+            raise
+
+    async def go():
+        p = gsensor.Poller(slow_to_cancel, lambda s: None)
+        p.start()
+        await asyncio.sleep(0.05)
+        began = time.monotonic()
+        await p.stop(wait=0.2)
+        return time.monotonic() - began, p.status
+
+    took, status = asyncio.run(go())
+    assert took < 1 and status == "stopped"

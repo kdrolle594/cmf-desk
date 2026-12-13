@@ -35,6 +35,7 @@ def parse(reply: str) -> tuple[float, float, float] | None:
 
 
 Sample = tuple[float, float, float, float]   # (t, x, y, z)
+STOP_WAIT = 1.0
 
 
 class Poller:
@@ -60,14 +61,13 @@ class Poller:
         if not self.running:
             self._task = asyncio.create_task(self._run())
 
-    async def stop(self) -> None:
+    async def stop(self, wait: float = STOP_WAIT) -> None:
+        """Stop polling. Waits at most `wait` seconds for a query in flight to give up, so a
+        Bluetooth write that won't cancel quickly can't hold up the caller."""
         t, self._task = self._task, None
         if t:
             t.cancel()
-            try:
-                await t
-            except (asyncio.CancelledError, Exception):
-                pass
+            await asyncio.wait({t}, timeout=wait)
         self._set("stopped")
 
     def _set(self, status: str) -> None:

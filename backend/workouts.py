@@ -108,14 +108,37 @@ def workout_done_text(rows: list[dict], last: dict | None) -> str:
     return words
 
 
+TRACES_KEPT = 30
+
+
+def write_trace(folder: Path, started: float, set_no: int, trace: list[tuple]) -> Path | None:
+    """Save one set's readings so the counter can be tuned to real curls. Keeps the newest 30."""
+    if not trace:
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.fromtimestamp(started).strftime("%Y%m%d-%H%M%S")
+    path = folder / f"curls-{stamp}-set{set_no}.log"
+    t0 = trace[0][0]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("# t_s x y z angle reps\n")
+        for t, x, y, z, ang, reps in trace:
+            a = "" if ang is None else f"{ang:.1f}"
+            f.write(f"{t - t0:.2f} {x:g} {y:g} {z:g} {a} {reps}\n")
+    for old in sorted(folder.glob("curls-*.log"))[:-TRACES_KEPT]:
+        old.unlink(missing_ok=True)
+    return path
+
+
 class Workout:
     """A plan of sets. Phases: idle, lifting (a set is counting) and resting (between sets).
 
     `feed` takes watch readings and `adjust` fixes a miscount, both only while lifting.
     """
 
-    def __init__(self, store: SetStore, clock=time.time):
+    def __init__(self, store: SetStore, clock=time.time, trace_dir: Path | None = None):
         self.store = store
+        self.trace_dir = trace_dir        # where each set's readings are saved (None: not saved)
+        self.trace: list[tuple] = []
         self._clock = clock
         self.phase = "idle"
         self.exercise = "curl"
@@ -177,6 +200,7 @@ class Workout:
         self._adjust = 0
         self.target_hit = False
         self.last_angle = None
+        self.trace = []
 
     def set_weight(self, weight: float | None) -> None:
         """Change the dumbbell weight for this and later sets."""
@@ -188,6 +212,7 @@ class Workout:
             return False
         ang, rep = self.counter.feed(t, x, y, z)
         self.last_angle = ang
+        self.trace.append((t, x, y, z, ang, self.reps))
         return rep
 
     def adjust(self, delta: int) -> None:
@@ -201,7 +226,16 @@ class Workout:
             return True
         return False
 
+    def _write_trace(self) -> None:
+        if self.trace_dir and self.trace:
+            try:
+                write_trace(self.trace_dir, self.started or self._clock(), self.set_no, self.trace)
+            except OSError:
+                pass
+        self.trace = []
+
     def _save(self) -> dict | None:
+        self._write_trace()
         reps, started = self.reps, self.started or self._clock()
         duration = self._clock() - started
         if reps <= 0:

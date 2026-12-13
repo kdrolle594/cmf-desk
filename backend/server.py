@@ -93,7 +93,8 @@ syncer = Syncer(watch, db)
 sync_wake = asyncio.Event()
 last_snapshot: nowplaying.Snapshot | None = None
 slides = SlideRemote()                 # slide mode is never saved: it starts off
-workout = Workout(SetStore(Path(os.getenv("CMFDESK_WORKOUT_DB") or DB_PATH.parent / "workouts.db")))
+workout = Workout(SetStore(Path(os.getenv("CMFDESK_WORKOUT_DB") or DB_PATH.parent / "workouts.db")),
+                  trace_dir=DB_PATH.parent / "curl-logs")
 
 
 def _on_gsensor(sample: gsensor.Sample) -> None:
@@ -166,8 +167,8 @@ async def _begin_set() -> None:
 async def finish_set() -> dict | None:
     """End the counting set: save it, then rest or finish the workout."""
     global rest_task
+    row, nxt = workout.finish_set()     # first, so readings still arriving are ignored
     await gpoll.stop()
-    row, nxt = workout.finish_set()
     if nxt == "done":
         await _workout_over(row)
     elif nxt == "rest" and row:
@@ -842,9 +843,9 @@ async def workout_weight(req: WorkoutWeightReq):
 async def workout_stop():
     """End the whole workout, saving the counting set if it has reps."""
     _cancel_rest()
-    await gpoll.stop()
     was_on = workout.in_workout
     saved = workout.stop()
+    await gpoll.stop()
     if was_on:
         await _workout_over(saved)
     await broadcast_workout()

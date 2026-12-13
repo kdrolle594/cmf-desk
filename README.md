@@ -140,6 +140,8 @@ reads the arm that wears the watch, the weight is per dumbbell, and the total li
 - Turn off **Speak when a set or rest ends** to keep it quiet. The voice is the browser's own
   (Windows' speech voices), so it needs no install and nothing leaves the PC. If CMF Desk is open in
   two windows, both speak.
+- Every set's watch readings are saved to `%APPDATA%\CMFDesk\curl-logs\` (newest 30 kept), so a
+  miscounted set can be sent in to tune the counter. They stay on the PC.
 - Today's list shows each set with its weight, and the day's total weight lifted (both dumbbells).
 
 CMF Desk reads the accelerometer with the read-only `AT GETGSENSOR` query, about 5 times a second,

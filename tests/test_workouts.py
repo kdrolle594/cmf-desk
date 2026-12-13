@@ -163,3 +163,18 @@ def test_spoken_cues():
     assert workout_done_text(rows, rows[-1]) == "Set 2 done. 10 curls. Workout done. 2 sets, 22 curls."
     assert workout_done_text(rows[:1], None) == "Workout done. 1 set, 12 curls."
     assert set_done_text({**row, "reps": 1}, 2, 1, "lb") == "Set 1 done. 1 curl at 25 pounds each. Rest 1 second."
+
+
+def test_each_set_is_recorded(tmp_path):
+    w = Workout(SetStore(tmp_path / "w.db"), trace_dir=tmp_path / "logs")
+    w.start(target=3, sets=2, rest_s=0)
+    run_set(w, curl_trace(3))
+    w.finish_set()
+    w.begin_set()
+    run_set(w, curl_trace(1)[:4])       # a set with no reps is recorded too
+    w.adjust(0)
+    w.stop()
+    logs = sorted((tmp_path / "logs").glob("curls-*.log"))
+    assert [p.name.endswith(f"set{n}.log") for n, p in zip((1, 2), logs)] == [True, True]
+    lines = logs[0].read_text().splitlines()
+    assert lines[0].startswith("# t_s") and lines[-1].split()[-1] == "3"
