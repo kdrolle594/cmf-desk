@@ -123,6 +123,8 @@ async function refresh() {
   $("#blocked").value = s.settings.blocked_apps.join(", ");
   $("#goalSteps").value = s.settings.goal_steps;
   $("#goalKcal").value = s.settings.goal_kcal;
+  $("#goalExercise").value = s.settings.goal_exercise;
+  $("#goalStand").value = s.settings.goal_stand;
   $("#units").value = s.settings.units || "metric";
   showWeather(await api("/api/weather"));
 }
@@ -197,14 +199,16 @@ $("#units").onchange = async () => {
     log(`units set to ${$("#units").value}`);
   } catch (err) { log(err.message); }
 };
-// Step and calorie goals: saved on their own so a half-typed number never blocks the other settings.
-for (const [sel, key] of [["#goalSteps", "goal_steps"], ["#goalKcal", "goal_kcal"]]) {
+// Activity goals: saved on their own so a half-typed number never blocks the other settings.
+const GOALS = [["#goalSteps", "goal_steps", "step"], ["#goalKcal", "goal_kcal", "calorie"],
+               ["#goalExercise", "goal_exercise", "exercise"], ["#goalStand", "goal_stand", "stand"]];
+for (const [sel, key, name] of GOALS) {
   $(sel).onchange = async (e) => {
     const box = e.target;
     if (!box.checkValidity() || !box.value) { box.reportValidity(); return; }
     try {
       await api("/api/settings", { [key]: Math.round(+box.value) });
-      log(`${key === "goal_steps" ? "step" : "calorie"} goal set to ${Math.round(+box.value)}`);
+      log(`${name} goal set to ${Math.round(+box.value)}`);
       if (currentTab().startsWith("health")) health.refresh(currentTab());
     } catch (err) { log(err.message); }
   };

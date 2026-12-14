@@ -10,7 +10,7 @@ const $ = (s) => document.querySelector(s);
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const todayIso = () => iso(new Date());
 const nice = (s) => new Date(s + "T12:00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-const RED = COL.red, WHITE = "#f2f2f2";
+const RED = COL.red, WHITE = "#f2f2f2", GREEN = "#3ec46d", BLUE = "#6aabf1";
 
 const COPY = {
   noInsights: "Not enough history yet for patterns. Insights appear after about 2 weeks of syncing.",
@@ -22,7 +22,8 @@ const state = {
   view: localStorage.getItem("cmf.stepsView") || "hourly",
   range: localStorage.getItem("cmf.range") || "4w",
   days: [],                   // dates with step data (comparison picker)
-  goals: { steps: 5000, kcal: 400 },
+  goals: { steps: 5000, kcal: 400, exercise: 30, stand: 12 },
+  cards: null,                // saved dashboard layout [{id, on}], null = default
   units: "metric",
   body: { height_cm: null, weight_kg: null, age: null, waist_cm: null },
   p: {},                      // period + date per detail screen ("activity", "sleep", "hr", ...)
@@ -74,7 +75,9 @@ const row = (label, value, extra = {}) => Object.assign([label, value], extra);
 async function loadGoals() {
   try {
     const s = (await api("/api/status")).settings;
-    state.goals = { steps: s.goal_steps || 5000, kcal: s.goal_kcal || 400 };
+    state.goals = { steps: s.goal_steps || 5000, kcal: s.goal_kcal || 400,
+                    exercise: s.goal_exercise || 30, stand: s.goal_stand || 12 };
+    state.cards = s.health_cards || null;
     state.units = s.units === "imperial" ? "imperial" : "metric";
     state.body = { height_cm: s.height_cm ?? null, weight_kg: s.weight_kg ?? null, age: s.age ?? null,
                    waist_cm: s.waist_cm ?? null };
@@ -86,10 +89,14 @@ function ringRows(dl, m) {
   const g = state.goals;
   statRows(dl, [row("Calories (kcal)", `${fmt(m.kcal)} / ${fmt(g.kcal)}`, { cls: "dotred" }),
                 row("Steps", `${fmt(m.steps)} / ${fmt(g.steps)}`, { cls: "dotwhite" }),
+                row("Exercise", `${fmt(m.exercise_min || 0)} / ${fmt(g.exercise)} min`, { cls: "dotgreen" }),
+                row("Stand", `${fmt(m.stand_h || 0)} / ${fmt(g.stand)} h`, { cls: "dotblue" }),
                 row("Distance", dist(m.km, state.units))]);
 }
 const ringItems = (m) => [{ name: "Calories", value: m.kcal, goal: state.goals.kcal, color: RED },
-                          { name: "Steps", value: m.steps, goal: state.goals.steps, color: WHITE }];
+                          { name: "Steps", value: m.steps, goal: state.goals.steps, color: WHITE },
+                          { name: "Exercise minutes", value: m.exercise_min || 0, goal: state.goals.exercise, color: GREEN },
+                          { name: "Stand hours", value: m.stand_h || 0, goal: state.goals.stand, color: BLUE }];
 
 // ---------------- period header (D / W / M / Y, arrows, calendar) ----------------
 const PERIODS = [["d", "D"], ["w", "W"], ["m", "M"], ["y", "Y"]];
@@ -121,14 +128,15 @@ export function periodTitle(m, today = todayIso()) {
 }
 
 // Builds (once) and updates the header of a detail page. key picks the saved period.
-function header(page, title, key) {
+function header(page, title, key, periods = PERIODS) {
   const sec = document.querySelector(`[data-page="${page}"] .phead`);
   if (!sec.dataset.built) {
     sec.dataset.built = "1";
     const back = text("a", "back", "‹ Health");
     back.href = "#health";
     const tabs = text("div", "chips ptabs");
-    for (const [v, t] of PERIODS) {
+    tabs.hidden = periods.length < 2;
+    for (const [v, t] of periods) {
       const b = text("button", "chip", t);
       b.dataset.v = v;
       tabs.append(b);
@@ -153,6 +161,7 @@ function header(page, title, key) {
   }
   sec.dataset.key = key;
   const p = periodOf(key);
+  if (!periods.some(([v]) => v === p.period)) p.period = periods[0][0];
   if (p.date > todayIso()) p.date = todayIso();
   sec.querySelector(".ptitle").textContent = title;
   setChips(sec.querySelector(".ptabs"), p.period);
@@ -175,71 +184,198 @@ function card(href, title) {
 const BANDS = [["relaxed", "Relaxed", 1, 29], ["normal", "Normal", 30, 59], ["medium", "Medium", 60, 79], ["high", "High", 80, 99]];
 export const stressBand = (v) => (BANDS.find(([, , lo, hi]) => v >= lo && v <= hi) || [0, v >= 100 ? "High" : "Relaxed"])[1];
 
+// Dashboard cards in their default order, with the names the editor shows.
+export const CARDS = [["activity", "Today's activities"], ["exercise", "Recent exercise"],
+  ["active", "Active score"], ["load", "Training load"], ["hr", "Heart rate"], ["spo2", "Blood oxygen"],
+  ["sleep", "Sleep"], ["stress", "Stress"], ["body", "Body"]];
+
+// The saved layout made whole: saved cards in their order (unknown ids dropped), then any card
+// added since, shown.
+export function cardOrder(saved) {
+  const known = new Set(CARDS.map(([id]) => id)), out = [], seen = new Set();
+  for (const c of saved || []) {
+    if (known.has(c.id) && !seen.has(c.id)) { out.push({ id: c.id, on: c.on !== false }); seen.add(c.id); }
+  }
+  for (const [id] of CARDS) if (!seen.has(id)) out.push({ id, on: true });
+  return out;
+}
+const cardName = (id) => (CARDS.find(([k]) => k === id) || [id, id])[1];
+
+const DASH = {
+  activity: async (t) => {
+    const act = await api(`/api/health/metric?kind=activity&period=d&date=${t}`);
+    const a = card("#health/activity", "Today's activities");
+    a.classList.add("wide");
+    const body = text("div", "ringcard");
+    const rs = svgEl();
+    rings(rs, ringItems(act), 150);
+    const dl = text("dl", "ringrows");
+    ringRows(dl, act);
+    body.append(rs, dl);
+    a.append(body);
+    return a;
+  },
+  exercise: async () => {
+    const w = await api("/api/health/workouts/latest");
+    const c = card("#health/exercise", "Recent exercise");
+    if (!w) { c.append(text("p", "hval", "No data")); return c; }
+    c.append(text("p", "hval", w.name), text("p", "hint", workoutWhen(w)),
+      text("p", "hint", [hm(w.duration_s), `${fmt(w.kcal)} kcal`, w.distance_m ? dist(w.distance_m / 1000, state.units) : null]
+        .filter(Boolean).join(" · ")));
+    return c;
+  },
+  active: async (t) => {
+    const a = await api(`/api/health/active?date=${t}`);
+    const c = card("#health/active", "Active score");
+    if (!a.has_data) { c.append(text("p", "hval", "No data")); return c; }
+    c.append(text("p", "hval", `${fmt(a.score)} / ${a.goal}`));
+    c.append(intensitySplit(a.days), text("p", "hint", "Last 7 days, from your watch"));
+    return c;
+  },
+  load: async (t) => {
+    const l = await api(`/api/health/load?date=${t}`);
+    const c = card("#health/load", "Training load");
+    if (!l.workouts) { c.append(text("p", "hval", "No data"), text("p", "hint", "No workouts in the last 7 days")); return c; }
+    c.append(text("p", "hval", `${fmt(l.load)} · ${l.band}`), loadMeter(l.load), text("p", "hint", "Last 7 days"));
+    return c;
+  },
+  hr: (t) => rangeCard(t, "hr", "Heart rate", " bpm"),
+  spo2: (t) => rangeCard(t, "spo2", "Blood oxygen", "%"),
+  sleep: async (t) => {
+    const sl = await api(`/api/health/metric?kind=sleep&period=d&date=${t}`);
+    const s = card("#health/sleep", "Sleep");
+    if (sl.avg) {
+      s.append(text("p", "hval", `${hm(sl.avg.asleep)} asleep`));
+      const split = text("div", "split");
+      for (const [k, n] of [["deep", 1], ["light", 2], ["rem", 3]]) {
+        const seg = text("i");
+        seg.style.flex = String(sl.avg[k] || 0);
+        seg.style.background = COL.stage[n];
+        split.append(seg);
+      }
+      s.append(split, text("p", "hint", "Last night"));
+    } else s.append(text("p", "hval", "No data"));
+    return s;
+  },
+  stress: async (t) => {
+    const st = await api(`/api/health/metric?kind=stress&period=d&date=${t}`);
+    const c = card("#health/stress", "Stress");
+    if (st.latest) {
+      const v = st.latest[1];
+      c.append(text("p", "hval", `${v} · ${stressBand(v)}`));
+      const meter = text("div", "meter");
+      const knob = text("i");
+      knob.style.left = `${Math.min(100, Math.max(0, v))}%`;
+      meter.append(knob);
+      c.append(meter, text("p", "hint", `Latest, at ${clock(st.latest[0])}`));
+    } else c.append(text("p", "hval", "No data"));
+    return c;
+  },
+  body: async () => {
+    const b = card("#health/body", "Body");
+    const bs = bodyStats(state.body);
+    if (bs.main) {
+      const [v, name, word] = bs.main === "whtr" ? [bs.whtr.toFixed(2), "Waist-to-height", bs.whtrBand]
+        : [bs.bmi.toFixed(1), "BMI", bs.bmiBand];
+      b.append(text("p", "hval", v), text("p", "hint", word ? `${name} · ${word}` : name));
+    } else b.append(text("p", "hval", "Not set"), text("p", "hint", "Add your height and weight"));
+    return b;
+  },
+};
+
+async function rangeCard(t, kind, title, unit) {
+  const m = await api(`/api/health/metric?kind=${kind}&period=d&date=${t}`);
+  const c = card(`#health/${kind}`, title);
+  c.append(text("p", "hval", m.latest ? `${m.latest[1]}${unit}` : "No data"));
+  if (m.latest) {
+    c.append(text("p", "hint", `Latest, at ${clock(m.latest[0])}`));
+    const s = svgEl();
+    rangeBars(s, "d", m.bars, { ticks: axisTicks(kind, m.min, m.max), small: true, unit, label: `${title} today` });
+    c.append(s);
+  }
+  return c;
+}
+
+// A bar split by the week's low / medium / high intensity points.
+function intensitySplit(days) {
+  const split = text("div", "split");
+  for (const [k, color] of [["low", "#7a7a7a"], ["medium", WHITE], ["high", RED]]) {
+    const seg = text("i");
+    seg.style.flex = String(days.reduce((a, d) => a + (d[k] || 0), 0));
+    seg.style.background = color;
+    split.append(seg);
+  }
+  return split;
+}
+
+// Nothing X's training-load levels as a bar with a marker. Low < 150, Optimal < 300, High <= 800.
+export const LOAD_LEVELS = [["Low", 0, 150], ["Optimal", 150, 300], ["High", 300, 801], ["Over", 801, 1000]];
+export const loadPos = (v) => Math.min(100, Math.max(0, (v / 1000) * 100));
+function loadMeter(v) {
+  const m = text("div", "loadbar");
+  for (const [name, lo, hi] of LOAD_LEVELS) {
+    const seg = text("i", "lvl-" + name.toLowerCase());
+    seg.style.flex = String(hi - lo);
+    seg.title = name;
+    m.append(seg);
+  }
+  const knob = text("b");
+  knob.style.left = `${loadPos(v)}%`;
+  m.append(knob);
+  return m;
+}
+
+const workoutWhen = (w) => new Date(w.start * 1000).toLocaleString("en-US",
+  { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
 async function loadDashboard() {
   const t = todayIso();
   await loadGoals();
-  const get = (kind) => api(`/api/health/metric?kind=${kind}&period=d&date=${t}`);
-  const [act, hr, sp, st, sl] = await Promise.all(["activity", "hr", "spo2", "stress", "sleep"].map(get));
+  const order = cardOrder(state.cards).filter((c) => c.on);
+  const built = await Promise.all(order.map(({ id }) =>
+    DASH[id](t).catch((e) => { console.warn(`card ${id}:`, e); return null; })));
   const box = $("#hDash");
-  box.replaceChildren();
+  box.replaceChildren(...built.filter(Boolean));
+  if (!order.length) box.append(text("p", "hint", "All cards are hidden. Use Edit cards to show some."));
+}
 
-  const a = card("#health/activity", "Today's activities");
-  a.classList.add("wide");
-  const body = text("div", "ringcard");
-  const rs = svgEl();
-  rings(rs, ringItems(act), 150);
-  const dl = text("dl", "ringrows");
-  ringRows(dl, act);
-  body.append(rs, dl);
-  a.append(body);
-  box.append(a);
+// ---------------- dashboard editor ----------------
+let editing = null;   // working copy of the layout while the editor is open
 
-  for (const [m, kind, title, unit] of [[hr, "hr", "Heart rate", " bpm"], [sp, "spo2", "Blood oxygen", "%"]]) {
-    const c = card(`#health/${kind}`, title);
-    c.append(text("p", "hval", m.latest ? `${m.latest[1]}${unit}` : "No data"));
-    if (m.latest) {
-      c.append(text("p", "hint", `Latest, at ${clock(m.latest[0])}`));
-      const s = svgEl();
-      rangeBars(s, "d", m.bars, { ticks: axisTicks(kind, m.min, m.max), small: true, unit, label: `${title} today` });
-      c.append(s);
-    }
-    box.append(c);
-  }
+function drawEditor() {
+  const ol = $("#hEditList");
+  ol.replaceChildren();
+  editing.forEach((c, i) => {
+    const li = text("li", "cardrow");
+    const label = text("label");
+    const box = document.createElement("input");
+    box.type = "checkbox"; box.checked = c.on;
+    box.onchange = () => { c.on = box.checked; };
+    label.append(box, " " + cardName(c.id));
+    const up = text("button", "chip", "↑"), down = text("button", "chip", "↓");
+    up.setAttribute("aria-label", `Move ${cardName(c.id)} up`);
+    down.setAttribute("aria-label", `Move ${cardName(c.id)} down`);
+    up.disabled = i === 0; down.disabled = i === editing.length - 1;
+    up.onclick = () => { editing.splice(i - 1, 0, ...editing.splice(i, 1)); drawEditor(); ol.children[i - 1]?.querySelector("button")?.focus(); };
+    down.onclick = () => { editing.splice(i + 1, 0, ...editing.splice(i, 1)); drawEditor(); ol.children[i + 1]?.querySelectorAll("button")[1]?.focus(); };
+    li.append(label, up, down);
+    ol.append(li);
+  });
+}
 
-  const s = card("#health/sleep", "Sleep");
-  if (sl.avg) {
-    s.append(text("p", "hval", `${hm(sl.avg.asleep)} asleep`));
-    const split = text("div", "split");
-    for (const [k, n] of [["deep", 1], ["light", 2], ["rem", 3]]) {
-      const seg = text("i");
-      seg.style.flex = String(sl.avg[k] || 0);
-      seg.style.background = COL.stage[n];
-      split.append(seg);
-    }
-    s.append(split, text("p", "hint", "Last night"));
-  } else s.append(text("p", "hval", "No data"));
-  box.append(s);
+function openEditor(open) {
+  $("#hEdit").hidden = !open;
+  $("#hEditBtn").hidden = open;
+  if (open) { editing = cardOrder(state.cards); drawEditor(); $("#hEdit").scrollIntoView({ block: "nearest" }); }
+}
 
-  const c = card("#health/stress", "Stress");
-  if (st.latest) {
-    const v = st.latest[1];
-    c.append(text("p", "hval", `${v} · ${stressBand(v)}`));
-    const meter = text("div", "meter");
-    const knob = text("i");
-    knob.style.left = `${Math.min(100, Math.max(0, v))}%`;
-    meter.append(knob);
-    c.append(meter, text("p", "hint", `Latest, at ${clock(st.latest[0])}`));
-  } else c.append(text("p", "hval", "No data"));
-  box.append(c);
-
-  const b = card("#health/body", "Body");
-  const bs = bodyStats(state.body);
-  if (bs.main) {
-    const [v, name, word] = bs.main === "whtr" ? [bs.whtr.toFixed(2), "Waist-to-height", bs.whtrBand]
-      : [bs.bmi.toFixed(1), "BMI", bs.bmiBand];
-    b.append(text("p", "hval", v), text("p", "hint", word ? `${name} · ${word}` : name));
-  } else b.append(text("p", "hval", "Not set"), text("p", "hint", "Add your height and weight"));
-  box.append(b);
+async function saveLayout(layout) {
+  try {
+    await api("/api/settings", { health_cards: layout });
+    state.cards = layout;
+    openEditor(false);
+    await loadDashboard();
+  } catch (e) { console.warn("saving card layout:", e); }
 }
 
 // ---------------- body ----------------
@@ -443,7 +579,9 @@ async function loadActivity() {
     valueBars($("#actKcalChart"), m.period, m.bars, { field: "kcal", ticks: axisTicks("kcal", 0, maxK),
       unit: " kcal", goal: g.kcal, label: `${per} of calories` });
     statRows($("#actTotals"), [row("Days with data", String(m.days)), row("Total steps", fmt(m.steps)),
-      row("Total calories", `${fmt(m.kcal)} kcal`), row("Total distance", dist(m.km, state.units))]);
+      row("Total calories", `${fmt(m.kcal)} kcal`), row("Total distance", dist(m.km, state.units)),
+      row("Exercise, daily average", m.exercise_avg == null ? "--" : `${fmt(m.exercise_avg)} min`),
+      row("Stand, daily average", m.stand_avg == null ? "--" : `${m.stand_avg} h`)]);
     return;
   }
 
@@ -510,6 +648,94 @@ async function loadSteps(date) {
   $("#tKcal").textContent = fmt(d.kcal);
   $("#tRhr").textContent = d.resting_hr ?? "--";
   $("#tSpo2").textContent = d.spo2 ?? "--";
+}
+
+// ---------------- exercise records ----------------
+const EX_PERIODS = [["w", "W"], ["m", "M"], ["y", "Y"]];
+let exSport = null;   // sport filter (number) or null for all
+
+// Pace in s/km as "m:ss /km", or per mile for imperial.
+export function paceText(sPerKm, units) {
+  if (!sPerKm) return null;
+  const s = Math.round(units === "imperial" ? sPerKm * 1.609344 : sPerKm);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} /${units === "imperial" ? "mi" : "km"}`;
+}
+
+async function loadExercise() {
+  const { p, setLabel } = header("exercise", "Exercise records", "exercise", EX_PERIODS);
+  await loadGoals();
+  const q = `period=${p.period}&date=${p.date}` + (exSport != null ? `&sport=${exSport}` : "");
+  const r = await api(`/api/health/workouts?${q}`);
+  setLabel(r);
+  const t = r.totals;
+  dotNum($("#exCount"), [[t.sessions], [t.sessions === 1 ? " workout" : " workouts"]]);
+  statRows($("#exTotals"), [row("Calories", `${fmt(t.kcal)} kcal`), row("Time", t.duration_s ? hm(t.duration_s) : "0m"),
+    row("Distance", dist(t.distance_m / 1000, state.units))]);
+
+  const chips = $("#exSports");
+  chips.replaceChildren();
+  chips.hidden = r.sports.length < 2;
+  for (const [v, name] of [[null, "All"], ...r.sports.map((x) => [x.sport, x.name])]) {
+    const b = text("button", "chip" + (v === exSport ? " on" : ""), name);
+    b.onclick = () => { exSport = v; refresh(state.route); };
+    chips.append(b);
+  }
+
+  $("#exEmpty").hidden = r.workouts.length > 0;
+  const ul = $("#exList");
+  ul.replaceChildren();
+  for (const w of r.workouts) {
+    const li = text("li", "card wkrow");
+    const head = text("div", "wkhead");
+    head.append(text("b", "", w.name), text("span", "hint", workoutWhen(w)));
+    const facts = [hm(w.duration_s), `${fmt(w.kcal)} kcal`,
+      w.distance_m ? dist(w.distance_m / 1000, state.units) : null,
+      w.avg_hr ? `${w.avg_hr} bpm avg` : null, paceText(w.pace_s_km, state.units),
+      w.steps ? `${fmt(w.steps)} steps` : null, w.load ? `load ${w.load}` : null].filter(Boolean);
+    li.append(head, text("p", "wkfacts", facts.join(" · ")));
+    ul.append(li);
+  }
+}
+
+// ---------------- active score ----------------
+const WEEK = [["d", "7 days"]];
+const weekTitle = (date) => (date === todayIso() ? "7 days to today" : `7 days to ${nice(date)}`);
+
+async function loadActive() {
+  const { p } = header("active", "Active score", "active", WEEK);
+  const a = await api(`/api/health/active?date=${p.date}`);
+  document.querySelector('[data-page="active"] .plabel').textContent = weekTitle(p.date);
+  dotNum($("#asBig"), a.has_data ? [[fmt(a.score)], [` / ${a.goal}`]] : [["--"]]);
+  $("#asSub").textContent = !a.has_data ? "No scores from the watch for these days yet."
+    : a.score >= a.goal ? "Goal reached for the week." : `${fmt(a.goal - a.score)} to go to reach ${a.goal}.`;
+  const bars = a.days.map((d) => ({ key: d.date, total: d.total || 0 }));
+  valueBars($("#asChart"), "w", bars, { field: "total", ticks: axisTicks("score", 0, Math.max(20, ...bars.map((b) => b.total))),
+    unit: " points", label: "Active score per day" });
+  const last = a.latest;
+  $("#asDayCard").hidden = !last;
+  if (!last) return;
+  $("#asDayTitle").textContent = `${nice(last.date).toUpperCase()}: ${last.total} POINTS`;
+  statRows($("#asDay"), [
+    row("High intensity", `${last.high} points`, { note: `${last.high_min} min`, cls: "dotred" }),
+    row("Medium intensity", `${last.medium} points`, { note: `${last.medium_min} min`, cls: "dotwhite" }),
+    row("Low intensity", `${last.low} points`, { note: `${last.low_min} min`, cls: "dotgrey" }),
+  ]);
+}
+
+// ---------------- training load ----------------
+async function loadLoad() {
+  const { p } = header("load", "Training load", "load", WEEK);
+  const l = await api(`/api/health/load?date=${p.date}`);
+  document.querySelector('[data-page="load"] .plabel').textContent = weekTitle(p.date);
+  dotNum($("#tlBig"), [[fmt(l.load)], [" · " + l.band]]);
+  $("#tlSub").textContent = l.workouts ? `From ${l.workouts} ${l.workouts === 1 ? "workout" : "workouts"}.`
+    : "No workouts in these 7 days.";
+  $("#tlMeter").replaceWith(Object.assign(loadMeter(l.load), { id: "tlMeter" }));
+  const bars = l.days.map((d) => ({ key: d.date, load: d.load }));
+  valueBars($("#tlChart"), "w", bars, { field: "load", ticks: axisTicks("load", 0, Math.max(20, ...bars.map((b) => b.load))),
+    unit: " load", label: "Training load per day" });
+  statRows($("#tlBands"), LOAD_LEVELS.map(([name, lo, hi]) => row(name,
+    name === "Over" ? "over 800" : lo === 0 ? `under ${hi}` : `${lo}–${hi - 1}`, { tone: name === l.band ? "on" : "" })));
 }
 
 // ---------------- Trends ----------------
@@ -585,7 +811,7 @@ async function loadTrends() {
 // ---------------- routing ----------------
 // Routes: "health", "health/activity", "health/sleep", "health/hr|spo2|stress", "trends".
 export const ROUTES = ["health", "health/activity", "health/sleep", "health/hr", "health/spo2", "health/stress",
-  "health/body"];
+  "health/body", "health/exercise", "health/active", "health/load"];
 // Old bookmarks from before the Health tab.
 export const ALIASES = { today: "health/activity", sleep: "health/sleep" };
 
@@ -605,6 +831,9 @@ export async function refresh(route) {
   else if (sub === "activity") fn = loadActivity;
   else if (sub === "sleep") fn = loadSleep;
   else if (sub === "body") fn = loadBody;
+  else if (sub === "exercise") fn = loadExercise;
+  else if (sub === "active") fn = loadActive;
+  else if (sub === "load") fn = loadLoad;
   else if (METRIC_PAGES[sub]) fn = () => loadMetric(sub);
   if (!fn) return;
   try { await fn(); } catch (e) { console.warn(`health ${route}:`, e); }
@@ -613,6 +842,10 @@ export async function refresh(route) {
 export function init(apiFn) {
   api = apiFn;
   $("#bodyForm").addEventListener("submit", saveBody);
+  $("#hEditBtn").onclick = () => openEditor(true);
+  $("#hEditCancel").onclick = () => openEditor(false);
+  $("#hEditSave").onclick = () => saveLayout(editing);
+  $("#hEditReset").onclick = () => { editing = cardOrder(null); drawEditor(); };
   $("#cmpChips").addEventListener("click", (e) => {
     const v = e.target.closest("[data-v]")?.dataset.v;
     if (!v) return;

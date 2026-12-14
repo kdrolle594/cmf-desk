@@ -393,7 +393,15 @@ class NotifyReq(BaseModel):
 
 BODY_RANGES = {"height_cm": (50, 250), "weight_kg": (20, 350), "age": (5, 120), "waist_cm": (40, 200)}
 SETTING_KEYS = ("forward_notifications", "media_control", "blocked_apps", "watch_approvals", "slide_keys",
-                "goal_steps", "goal_kcal", "units", *BODY_RANGES)
+                "goal_steps", "goal_kcal", "goal_exercise", "goal_stand", "units", "health_cards",
+                *BODY_RANGES)
+# Dashboard cards, in their default order.
+HEALTH_CARDS = ("activity", "exercise", "active", "load", "hr", "spo2", "sleep", "stress", "body")
+
+
+class HealthCard(BaseModel):
+    id: Literal[HEALTH_CARDS]
+    on: bool = True
 
 
 class Settings(BaseModel):
@@ -404,12 +412,22 @@ class Settings(BaseModel):
     slide_keys: Literal["page", "arrows"] | None = None
     goal_steps: int | None = Field(None, ge=100, le=100_000)
     goal_kcal: int | None = Field(None, ge=10, le=10_000)
+    goal_exercise: int | None = Field(None, ge=5, le=600)
+    goal_stand: int | None = Field(None, ge=1, le=24)
+    health_cards: list[HealthCard] | None = None
     units: Literal["metric", "imperial"] | None = None
     # Body profile, stored in metric. 0 clears a value.
     height_cm: float | None = None
     weight_kg: float | None = None
     age: int | None = None
     waist_cm: float | None = None
+
+    @field_validator("health_cards")
+    @classmethod
+    def _cards_once(cls, v):
+        if v is not None and len({c.id for c in v}) != len(v):
+            raise ValueError("each card may appear once")
+        return v
 
     @field_validator("height_cm", "weight_kg", "age", "waist_cm")
     @classmethod
@@ -541,6 +559,30 @@ async def health_metric(kind: str | None = None, period: str | None = None,
                         date: str | None = None):
     """One Health detail screen: kind hr|spo2|stress|sleep|activity, period d|w|m|y."""
     return _bad(db.metric, kind, period, date or _today())
+
+
+@app.get("/api/health/workouts")
+async def health_workouts(period: str | None = None, date: str | None = None,
+                          sport: int | None = None):
+    """Exercise records for period w|m|y holding date, optionally one sport."""
+    return _bad(db.workouts, period or "w", date or _today(), sport)
+
+
+@app.get("/api/health/workouts/latest")
+async def health_latest_workout():
+    return db.latest_workout()
+
+
+@app.get("/api/health/active")
+async def health_active(date: str | None = None):
+    """The watch's active score for the 7 days ending date."""
+    return _bad(db.active_score, date or _today())
+
+
+@app.get("/api/health/load")
+async def health_load(date: str | None = None):
+    """7-day training load from the watch's per-workout load."""
+    return _bad(db.training_load, date or _today())
 
 
 @app.get("/api/health/trends")

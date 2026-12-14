@@ -608,3 +608,34 @@ def test_units_and_body_profile_round_trip(c, cfg_file):
                                  {"age": 3}, {"waist_cm": -5}])
 def test_body_profile_rejects_out_of_range(c, cfg_file, bad):
     assert c.post("/api/settings", json=bad).status_code == 422
+
+
+def test_exercise_and_stand_goals(c, cfg_file):
+    s = c.get("/api/status").json()["settings"]
+    assert (s["goal_exercise"], s["goal_stand"]) == (30, 12)
+    assert c.post("/api/settings", json={"goal_exercise": 45, "goal_stand": 10}).status_code == 200
+    s = c.get("/api/status").json()["settings"]
+    assert (s["goal_exercise"], s["goal_stand"]) == (45, 10)
+    assert c.post("/api/settings", json={"goal_stand": 25}).status_code == 422
+
+
+def test_health_card_layout(c, cfg_file):
+    assert c.get("/api/status").json()["settings"]["health_cards"] is None
+    cards = [{"id": "sleep", "on": True}, {"id": "activity", "on": False}]
+    assert c.post("/api/settings", json={"health_cards": cards}).status_code == 200
+    assert c.get("/api/status").json()["settings"]["health_cards"] == cards
+    assert c.post("/api/settings", json={"health_cards": [{"id": "nope"}]}).status_code == 422
+    twice = [{"id": "hr"}, {"id": "hr"}]
+    assert c.post("/api/settings", json={"health_cards": twice}).status_code == 422
+
+
+def test_workout_endpoints_empty(c):
+    r = c.get("/api/health/workouts", params={"period": "m", "date": "2026-12-12"}).json()
+    assert r["from"] == "2026-12-01" and r["totals"]["sessions"] == 0
+    assert c.get("/api/health/workouts", params={"period": "x"}).status_code == 400
+    assert c.get("/api/health/workouts/latest").status_code == 200
+    a = c.get("/api/health/active", params={"date": "2026-12-12"}).json()
+    assert len(a["days"]) == 7 and a["goal"] == 100
+    t = c.get("/api/health/load", params={"date": "2026-12-12"}).json()
+    assert t["band"] in ("Low", "Optimal", "High", "Over")
+    assert c.get("/api/health/load", params={"date": "12/12"}).status_code == 400

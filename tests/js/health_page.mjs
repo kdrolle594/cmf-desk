@@ -41,3 +41,16 @@ eq(h.readBody({ cm: 175, weight: 72, age: null, waist: null }, "metric"),
 eq(!!h.readBody({ cm: 17.5, weight: 72 }, "metric").error, true, "height in metres is refused");
 eq(!!h.readBody({ cm: 175, weight: 72, age: 30.5 }, "metric").error, true, "age must be whole");
 console.log("ok body");
+
+// Phase 2 and 3 pages and the dashboard layout.
+eq(["exercise", "active", "load"].map((k) => h.pageFor("health/" + k)), ["exercise", "active", "load"], "new pages");
+eq(["health/exercise", "health/active", "health/load"].every((r) => h.ROUTES.includes(r)), true, "new routes");
+const ids = (o) => o.map((c) => c.id + (c.on ? "" : "-"));
+eq(ids(h.cardOrder(null)), h.CARDS.map(([id]) => id), "default card order");
+eq(ids(h.cardOrder([{ id: "sleep" }, { id: "hr", on: false }, { id: "gone" }, { id: "sleep", on: false }])).slice(0, 4),
+   ["sleep", "hr-", "activity", "exercise"], "saved order first, unknown and repeated ids dropped, new cards appended");
+eq(h.cardOrder([]).length, h.CARDS.length, "empty layout shows every card");
+eq(h.paceText(900, "metric"), "15:00 /km", "pace per km");
+eq(h.paceText(373, "imperial"), "10:00 /mi", "pace per mile");
+eq(h.paceText(null, "metric"), null, "no pace");
+eq([0, 150, 1000, 5000].map(h.loadPos), [0, 15, 100, 100], "load marker position");

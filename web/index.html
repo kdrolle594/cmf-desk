@@ -28,7 +28,59 @@
 
 <section class="page" data-page="health" hidden>
   <div class="hgrid" id="hDash"></div>
-  <p class="hint">Everything here comes from your watch and stays on this PC.</p>
+  <div class="card" id="hEdit" hidden>
+    <h2>DASHBOARD CARDS</h2>
+    <p class="hint">Show, hide and reorder the cards. Saved on this PC.</p>
+    <ol class="cardlist" id="hEditList"></ol>
+    <div class="row"><button id="hEditSave">Save</button><button class="x" id="hEditReset">Default order</button><button class="x" id="hEditCancel">Cancel</button></div>
+  </div>
+  <div class="row dashfoot">
+    <p class="hint">Everything here comes from your watch and stays on this PC.</p>
+    <button class="chip" id="hEditBtn">Edit cards</button>
+  </div>
+</section>
+
+<section class="page" data-page="exercise" hidden>
+  <div class="phead"></div>
+  <div class="card">
+    <h2>WORKOUTS</h2>
+    <div class="big" id="exCount">-</div>
+    <dl class="stats" id="exTotals"></dl>
+  </div>
+  <div class="chips" id="exSports"></div>
+  <p class="empty" id="exEmpty" hidden>No workouts in this period. Workouts recorded on the watch appear after it syncs.</p>
+  <ul class="wklist" id="exList"></ul>
+</section>
+
+<section class="page" data-page="active" hidden>
+  <div class="phead"></div>
+  <div class="card">
+    <h2>ACTIVE SCORE, LAST 7 DAYS</h2>
+    <div class="big" id="asBig">-</div>
+    <p class="sub" id="asSub"></p>
+    <div class="scrollx"><svg id="asChart"></svg></div>
+  </div>
+  <div class="card" id="asDayCard" hidden>
+    <h2 id="asDayTitle">LATEST DAY</h2>
+    <dl class="stats" id="asDay"></dl>
+  </div>
+  <p class="hint">The active score comes from your watch, which scores time spent at low, medium and high intensity. The watch sends each day's score once the day is over, so a day appears the next day. Nothing X's goal is 100 over 7 days.</p>
+</section>
+
+<section class="page" data-page="load" hidden>
+  <div class="phead"></div>
+  <div class="card">
+    <h2>TRAINING LOAD, LAST 7 DAYS</h2>
+    <div class="big" id="tlBig">-</div>
+    <p class="sub" id="tlSub"></p>
+    <div class="loadbar" id="tlMeter"></div>
+    <div class="scrollx"><svg id="tlChart"></svg></div>
+  </div>
+  <div class="card">
+    <h2>LOAD LEVELS</h2>
+    <dl class="stats" id="tlBands"></dl>
+    <p class="hint">Training load adds up the load your watch gives each workout over the last 7 days, with Nothing X's levels. It's a guide to how hard the week was, not medical advice. Nothing X may also count training it records on the phone, so its number can differ.</p>
+  </div>
 </section>
 
 <section class="page" data-page="activity" hidden>
@@ -279,6 +331,12 @@
       </label>
       <label class="block">Daily calories goal (kcal)
         <input type="number" id="goalKcal" min="10" max="10000" step="10">
+      </label>
+      <label class="block">Daily exercise goal (min)
+        <input type="number" id="goalExercise" min="5" max="600" step="5">
+      </label>
+      <label class="block">Daily stand goal (hours)
+        <input type="number" id="goalStand" min="1" max="24" step="1">
       </label>
     </div>
     <label class="block">Blocked apps (comma separated)

@@ -9,9 +9,13 @@ import time
 from datetime import date as Date, datetime, time as Time, timedelta, tzinfo
 from pathlib import Path
 
-from .healthparse import ParsedRows
+from .healthparse import ParsedRows, parse, sport_name
+from .protocol import Cmd
 
-SCHEMA_VERSION = "2"  # 2: end-of-day activity records removed
+# 2: end-of-day activity records removed. 3: activity gets exercise minutes, stand hours and
+# total kcal (and calories lose the exercise minutes packed above them); workouts and the
+# active score are decoded. Upgrades re-parse the kept raw packets.
+SCHEMA_VERSION = "3"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS sync(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at REAL,
@@ -19,7 +23,13 @@ CREATE TABLE IF NOT EXISTS sync(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at
 CREATE TABLE IF NOT EXISTS raw_packet(id INTEGER PRIMARY KEY AUTOINCREMENT, sync_id INTEGER,
   received_at REAL, cmd1 INTEGER, cmd2 INTEGER, payload BLOB);
 CREATE TABLE IF NOT EXISTS activity(ts INTEGER PRIMARY KEY, steps INTEGER, distance_m INTEGER,
-  calories INTEGER);
+  calories INTEGER, exercise_min INTEGER, stand_h INTEGER, total_kcal INTEGER);
+CREATE TABLE IF NOT EXISTS workout(start INTEGER PRIMARY KEY, end INTEGER, duration_s INTEGER,
+  sport INTEGER, avg_hr INTEGER, kcal INTEGER, total_kcal INTEGER, load INTEGER, steps INTEGER,
+  distance_m INTEGER, pace_s_km INTEGER, speed_m_h INTEGER, cadence INTEGER, stride_cm INTEGER,
+  vo2max INTEGER);
+CREATE TABLE IF NOT EXISTS active_score(ts INTEGER PRIMARY KEY, total INTEGER, low INTEGER,
+  medium INTEGER, high INTEGER, low_min INTEGER, medium_min INTEGER, high_min INTEGER);
 CREATE TABLE IF NOT EXISTS heart_rate(ts INTEGER PRIMARY KEY, bpm INTEGER);
 CREATE TABLE IF NOT EXISTS resting_hr(ts INTEGER PRIMARY KEY, bpm INTEGER);
 CREATE TABLE IF NOT EXISTS spo2(ts INTEGER PRIMARY KEY, pct INTEGER);
@@ -37,6 +47,16 @@ NIGHT_START_H, NIGHT_END_H = 20, 8
 # Stress bands as Nothing X shows them (inclusive).
 STRESS_BANDS = {"relaxed": (1, 29), "normal": (30, 59), "medium": (60, 79), "high": (80, 99)}
 MIN_PREV_DAYS = 5   # a trend change needs this many days in the previous period (as insights)
+# Nothing X's 7-day training load bands (NtTrainingLoadModel.getValueLabel).
+LOAD_BANDS = ((150, "Low"), (300, "Optimal"), (801, "High"))
+_WORKOUT_COLS = ("start", "end", "duration_s", "sport", "avg_hr", "kcal", "total_kcal", "load",
+                 "steps", "distance_m", "pace_s_km", "speed_m_h", "cadence", "stride_cm", "vo2max")
+_EMPTY_DAY = {"steps": 0, "kcal": 0, "km": 0.0, "exercise_min": 0, "stand_h": 0}
+_REPARSE = (Cmd.ACTIVITY_DATA, Cmd.WORKOUT_SUMMARY_V3, Cmd.ACTIVE_SCORE_DAY)
+
+
+def load_band(load: int) -> str:
+    return next((name for lim, name in LOAD_BANDS if load < lim), "Over")
 
 
 def _pdate(s: str) -> Date:
@@ -66,9 +86,29 @@ class HealthDB:
                 bad = [(t,) for t, in self._conn.execute(
                     "SELECT ts FROM activity WHERE ts % 60 >= 55") if self._end_of_day(t)]
                 self._conn.executemany("DELETE FROM activity WHERE ts=?", bad)
-                self._conn.execute("UPDATE meta SET value=? WHERE key='schema_version'",
-                                   (SCHEMA_VERSION,))
+            if ver in ("1", "2"):
+                have = {r[1] for r in self._conn.execute("PRAGMA table_info(activity)")}
+                for col in ("exercise_min", "stand_h", "total_kcal"):
+                    if col not in have:
+                        self._conn.execute(f"ALTER TABLE activity ADD COLUMN {col} INTEGER")
+                # Split the packed field (exercise minutes above kcal); re-parsing the kept
+                # packets then fills in everything else.
+                self._conn.execute("UPDATE activity SET exercise_min = calories >> 16, "
+                                   "calories = calories & 65535 WHERE exercise_min IS NULL")
             self._conn.commit()
+        if ver in ("1", "2"):
+            self.reparse()
+            self._w("UPDATE meta SET value=? WHERE key='schema_version'", (SCHEMA_VERSION,))
+
+    def reparse(self) -> dict[str, int]:
+        """Parse the kept raw packets of the kinds decoded since they arrived, oldest first."""
+        counts: dict[str, int] = {}
+        for cmd in _REPARSE:
+            for (payload,) in self._q("SELECT payload FROM raw_packet WHERE cmd1=? AND cmd2=? "
+                                      "ORDER BY id", cmd.value):
+                for k, n in self.store(parse(cmd, payload)).items():
+                    counts[k] = counts.get(k, 0) + n
+        return counts
 
     def _end_of_day(self, ts: int) -> bool:
         """The watch's 23:59:55 activity record repeats stale steps/distance (seen on every
@@ -141,8 +181,13 @@ class HealthDB:
     def store(self, rows: ParsedRows) -> dict[str, int]:
         """Upsert rows; returns the number of NEW rows per table. Sleep sessions never shrink."""
         plan = [
-            ("activity", "INSERT OR REPLACE INTO activity VALUES(?,?,?,?)",
-             [r for r in rows.activity if not self._end_of_day(r[0])]),
+            ("activity", "INSERT OR REPLACE INTO activity VALUES(?,?,?,?,?,?,?)",
+             [(*r, *(None,) * (7 - len(r))) for r in rows.activity   # 4-field rows still work
+              if not self._end_of_day(r[0])]),
+            ("workout", f"INSERT OR REPLACE INTO workout VALUES({','.join('?' * len(_WORKOUT_COLS))})",
+             [tuple(w[c] for c in _WORKOUT_COLS) for w in rows.workouts]),
+            ("active_score", "INSERT OR REPLACE INTO active_score VALUES(?,?,?,?,?,?,?,?)",
+             rows.active_score),
             ("heart_rate", "INSERT OR REPLACE INTO heart_rate VALUES(?,?)", rows.heart_rate),
             ("resting_hr", "INSERT OR REPLACE INTO resting_hr VALUES(?,?)", rows.resting_hr),
             ("spo2", "INSERT OR REPLACE INTO spo2 VALUES(?,?)", rows.spo2),
@@ -163,7 +208,8 @@ class HealthDB:
             stored = dict(self._conn.execute("SELECT start, wake FROM sleep_session").fetchall())
             older = {st for st, wake, _ in rows.sleep_sessions if wake < stored.get(st, wake)}
             stages = [r for r in rows.sleep_stages if r[0] not in older]
-            plan[-1] = (*plan[-1][:2], stages)
+            i = next(i for i, (t, _, _) in enumerate(plan) if t == "sleep_stage")
+            plan[i] = (*plan[i][:2], stages)
             spans: dict[int, list[int]] = {}
             for sess, t, dur, _stage in stages:
                 lo_hi = spans.setdefault(sess, [t, t + dur])
@@ -211,6 +257,9 @@ class HealthDB:
         lo, hi = self._day_range(d)
         act = self._activity_rows(d)
         last = act[-1] if act else None
+        more = self._q("SELECT exercise_min, stand_h, total_kcal FROM activity WHERE ts>=? AND "
+                       "ts<? ORDER BY ts DESC LIMIT 1", (lo, hi))
+        ex, stand, total = more[0] if more else (None, None, None)
         rhr = self._q("SELECT bpm FROM resting_hr WHERE ts>=? AND ts<? ORDER BY ts DESC LIMIT 1",
                       (lo, hi))
         sp = self._q("SELECT AVG(pct) FROM spo2 WHERE ts>=? AND ts<?", (lo, hi))[0][0]
@@ -223,7 +272,8 @@ class HealthDB:
             "hourly": self._hourly(d),
             "steps": max((r[1] for r in act), default=0),
             "km": round(last[2] / 1000, 2) if last else 0.0,
-            "kcal": last[3] & 0xFFFF if last else 0,   # low 16 bits; high half unknown
+            "kcal": last[3] if last else 0,
+            "exercise_min": ex or 0, "stand_h": stand or 0, "total_kcal": total,
             "resting_hr": rhr[0][0] if rhr else None,
             "spo2": round(sp) if sp is not None else None,
             "last_ts": max(stamps) if stamps else None,
@@ -437,24 +487,25 @@ class HealthDB:
         }
 
     def _day_totals(self, a: Date, b: Date) -> dict[str, dict]:
-        """local date -> {steps, kcal, km} for dates a..b-1 that have activity records."""
+        """local date -> {steps, kcal, km, exercise_min, stand_h} for dates a..b-1 that have
+        activity records."""
         out: dict[str, dict] = {}
-        for t, steps, dist, cal in self._q("SELECT ts, steps, distance_m, calories FROM activity "
-                                           "WHERE ts>=? AND ts<? ORDER BY ts",
-                                           (self._at(a), self._at(b))):
+        for t, steps, dist, cal, ex, stand in self._q(
+                "SELECT ts, steps, distance_m, calories, exercise_min, stand_h FROM activity "
+                "WHERE ts>=? AND ts<? ORDER BY ts", (self._at(a), self._at(b))):
             k = self._ldate(t)
-            e = out.setdefault(k, {"steps": 0, "kcal": 0, "km": 0.0})
+            e = out.setdefault(k, _EMPTY_DAY.copy())
             e["steps"] = max(e["steps"], steps)
-            e["kcal"] = cal & 0xFFFF          # the day's last snapshot wins (rows are in order)
+            e["kcal"] = cal                   # the day's last snapshot wins (rows are in order)
             e["km"] = round(dist / 1000, 2)
+            e["exercise_min"], e["stand_h"] = ex or 0, stand or 0
         return out
 
     def _hourly_kcal(self, d: Date) -> list[int]:
         out, prev = [0] * 24, 0
         for t, _, _, cal in self._activity_rows(d):
-            kcal = cal & 0xFFFF
-            out[self._local(t - 1).hour] += max(0, kcal - prev)
-            prev = kcal
+            out[self._local(t - 1).hour] += max(0, cal - prev)
+            prev = cal
         return out
 
     def _activity_metric(self, period: str, d: Date, a: Date, b: Date,
@@ -464,14 +515,13 @@ class HealthDB:
             steps, kcal = self._hourly(d), self._hourly_kcal(d)
             bars = [{"key": k, "steps": steps[i], "kcal": kcal[i]}
                     for i, (k, _, _) in enumerate(buckets)]
-            today = days.get(d.isoformat(), {"steps": 0, "kcal": 0, "km": 0.0})
+            today = days.get(d.isoformat(), _EMPTY_DAY)
             strip_from = d - timedelta(days=6)
             strip = self._day_totals(strip_from, d + timedelta(days=1))
-            return {"bars": bars, "steps": today["steps"], "kcal": today["kcal"],
-                    "km": today["km"], "has_data": d.isoformat() in days,
+            return {"bars": bars, **today, "has_data": d.isoformat() in days,
                     "strip": [{"date": (strip_from + timedelta(days=i)).isoformat(),
                                **strip.get((strip_from + timedelta(days=i)).isoformat(),
-                                           {"steps": 0, "kcal": 0, "km": 0.0})}
+                                           _EMPTY_DAY)}
                               for i in range(7)]}
         if period == "y":
             bars = []
@@ -488,7 +538,9 @@ class HealthDB:
                 "steps": sum(v["steps"] for v in vals), "kcal": sum(v["kcal"] for v in vals),
                 "km": round(sum(v["km"] for v in vals), 2),
                 "steps_avg": round(_mean([v["steps"] for v in vals])) if vals else None,
-                "kcal_avg": round(_mean([v["kcal"] for v in vals])) if vals else None}
+                "kcal_avg": round(_mean([v["kcal"] for v in vals])) if vals else None,
+                "exercise_avg": round(_mean([v["exercise_min"] for v in vals])) if vals else None,
+                "stand_avg": round(_mean([v["stand_h"] for v in vals]), 1) if vals else None}
 
     def _night_stats(self, a: Date, b: Date) -> tuple[dict[str, dict], dict[str, int]]:
         """(night date -> stage seconds and awake count, date -> nap seconds) for dates a..b-1."""
@@ -575,6 +627,68 @@ class HealthDB:
         else:
             raise ValueError(f"unknown kind: {kind!r}")
         return out
+
+    # --- workouts, active score, training load -------------------------------
+    def _workout_rows(self, lo: int, hi: int, sport: int | None = None) -> list[dict]:
+        sql = f"SELECT {','.join(_WORKOUT_COLS)} FROM workout WHERE start>=? AND start<?"
+        args: tuple = (lo, hi)
+        if sport is not None:
+            sql += " AND sport=?"
+            args += (sport,)
+        rows = [dict(zip(_WORKOUT_COLS, r)) for r in self._q(sql + " ORDER BY start DESC", args)]
+        for w in rows:
+            w["name"] = sport_name(w["sport"])
+        return rows
+
+    def workouts(self, period: str, date: str, sport: int | None = None) -> dict:
+        """Exercise records: the workouts started in the period (w|m|y) holding `date`, newest
+        first, with totals. `sports` lists every sport ever recorded, for the filter."""
+        d = _pdate(date)
+        a, b, _ = self._buckets(period, d)
+        rows = self._workout_rows(self._at(a), self._at(b), sport)
+        sports = sorted({s for s, in self._q("SELECT DISTINCT sport FROM workout")})
+        return {"period": period, "date": date, "from": a.isoformat(),
+                "to": (b - timedelta(days=1)).isoformat(), "workouts": rows,
+                "sports": [{"sport": s, "name": sport_name(s)} for s in sports],
+                "totals": {"sessions": len(rows), "kcal": sum(w["kcal"] or 0 for w in rows),
+                           "duration_s": sum(w["duration_s"] or 0 for w in rows),
+                           "distance_m": sum(w["distance_m"] or 0 for w in rows)}}
+
+    def latest_workout(self) -> dict | None:
+        rows = self._workout_rows(0, 2 ** 40)
+        return rows[0] if rows else None
+
+    def _week(self, date: str) -> tuple[Date, list[str]]:
+        d = _pdate(date)
+        return d, [(d - timedelta(days=6 - i)).isoformat() for i in range(7)]
+
+    def active_score(self, date: str) -> dict:
+        """The watch's active score for the 7 days ending `date`. The watch sends each day once
+        it is over (stamped 23:59:55), so the day in progress has no score yet."""
+        d, week = self._week(date)
+        lo, hi = self._at(d - timedelta(days=6)), self._at(d + timedelta(days=1))
+        per = {self._ldate(r[0]): r for r in self._q(
+            "SELECT * FROM active_score WHERE ts>=? AND ts<? ORDER BY ts", (lo, hi))}
+        keys = ("total", "low", "medium", "high", "low_min", "medium_min", "high_min")
+        days = [{"date": k, **(dict(zip(keys, per[k][1:])) if k in per else
+                               {x: None for x in keys})} for k in week]
+        have = [x for x in days if x["total"] is not None]
+        last = have[-1] if have else None
+        return {"date": date, "days": days, "score": sum(x["total"] for x in have),
+                "goal": 100, "has_data": bool(have), "latest": last}
+
+    def training_load(self, date: str) -> dict:
+        """7-day training load: the sum of the watch's load for each workout in the 7 days
+        ending `date`, with Nothing X's bands."""
+        d, week = self._week(date)
+        rows = self._workout_rows(self._at(d - timedelta(days=6)), self._at(d + timedelta(days=1)))
+        per = {k: 0 for k in week}
+        for w in rows:
+            per[self._ldate(w["start"])] += w["load"] or 0
+        total = sum(per.values())
+        return {"date": date, "days": [{"date": k, "load": v} for k, v in per.items()],
+                "load": total, "band": load_band(total), "workouts": len(rows),
+                "bands": [{"name": n, "below": lim} for lim, n in LOAD_BANDS]}
 
     # --- PC activity --------------------------------------------------------
     def set_pc_activity(self, night: str, ts: int) -> None:

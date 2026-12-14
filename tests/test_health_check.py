@@ -20,6 +20,7 @@ def dbfile(tmp_path):
     other_day = struct.pack("<Iiii", ts - 86400, 10, 1, 2) + bytes(16)
     db.add_raw(sid, 0x0056, 0x0001, rec + other_day)
     db.add_raw(sid, 0x0155, 0x0001, bytes.fromhex("88130000"))
+    db.add_raw(sid, 0xFFFF, 0xA0C1, bytes.fromhex("01990000"))
     db.close()
     return path
 
@@ -33,8 +34,9 @@ def run(*args):
 def test_report(dbfile):
     code, text = run(str(dbfile), "--date", "2026-12-12")
     assert code == 0
-    assert "ACTIVITY_DATA" in text and "0155/0001 (maybe goals)" in text
-    assert "88130000" in text                      # undecoded packet hex
+    assert "ACTIVITY_DATA" in text and "ACTIVE_SCORE_DAY" in text
+    assert "01990000" in text                      # undecoded packet hex
+    assert "88130000" not in text                  # 0155 is decoded now, so not dumped
     assert "09:00    1234     900    56  00070038" in text   # kcal is the low 16 bits
     assert "00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f" in text
     assert text.count("09:00") == 1                # the other day's record is left out

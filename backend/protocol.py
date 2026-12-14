@@ -46,6 +46,7 @@ class Cmd(Enum):
     WEATHER_SET_1 = (0xFFFF, 0x906B)
     WORKOUT_SUMMARY = (0x0057, 0x0001)
     WORKOUT_SUMMARY_V3 = (0x0160, 0x0001)
+    ACTIVE_SCORE_DAY = (0x0155, 0x0001)      # one finished day's active score (Nothing X: Vii/PAI)
     ALARMS_SET = (0x0063, 0x0001)
     APP_NOTIFICATION = (0x0065, 0x0001)
     AUTH_NONCE_REPLY = (0xFFFF, 0x004C)
@@ -96,12 +97,12 @@ class Cmd(Enum):
 
 PLAINTEXT_CMDS = {Cmd.AUTH_PAIR_REQUEST, Cmd.AUTH_PAIR_REPLY}
 
-# Health-sync data packets: persisted raw (and parsed where known). Includes two codes
-# whose meaning is still unknown (0155/0001 maybe goals, ffff/a0c1) so they can be re-parsed later.
+# Health-sync data packets: persisted raw (and parsed where known). Includes ffff/a0c1, whose
+# meaning is still unknown, so it can be re-parsed later.
 SYNC_DATA_CODES = frozenset(c.value for c in (
     Cmd.ACTIVITY_DATA, Cmd.HEART_RATE_MANUAL_AUTO, Cmd.HEART_RATE_RESTING, Cmd.HEART_RATE_WORKOUT,
     Cmd.SPO2, Cmd.STRESS, Cmd.SLEEP_DATA, Cmd.WORKOUT_GPS, Cmd.WORKOUT_SUMMARY,
-    Cmd.WORKOUT_SUMMARY_V3)) | {(0x0155, 0x0001), (0xFFFF, 0xA0C1)}
+    Cmd.WORKOUT_SUMMARY_V3, Cmd.ACTIVE_SCORE_DAY)) | {(0xFFFF, 0xA0C1)}
 
 # Notification icon codes (subset)
 ICON = {"sms": 0, "whatsapp": 8, "telegram": 12, "messenger": 13, "facebook": 17,

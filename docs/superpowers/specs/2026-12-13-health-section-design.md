@@ -138,3 +138,59 @@ becomes Health | Trends | News | Watch.
 - Is `ACTIVITY_DATA` calories active or total? Nothing X shows 120 active and 1330 total for the
   same day. (C2)
 - Does the watch send active score or training load at all? (C3 output will show any new command.)
+
+## Phase 2 and 3 findings (2026-12-13)
+
+The layouts below come from Nothing X's own parsers in the decompiled app (blutter output of
+`SportReportDbModel.v3FromHexList`, `StepReportDbModel.fromHexList`, `ViiReportDbModel.fromHexList`,
+`NtTrainingLoadModel.getValueLabel`), then checked against the user's synced data. Nothing was
+sent to the watch.
+
+**ACTIVITY_DATA (0056), 32-byte records, little-endian.** `0` time u32, `4` steps i32,
+`8` distance m i32, `12` active kcal u16, `14` exercise minutes u16, `16` stand hours u8,
+`17` total kcal u16, rest unused. Stage 1 read `12` as one i32, so kcal carried the exercise
+minutes in its top half (the display masked it). Check: on 12-09 exercise reached 93 minutes
+after walks of 56 and 41 minutes; stand hours climb 0 to 7; total kcal ends the day at 2,310.
+This answers the open question: `calories` is active kcal, total kcal is a separate field.
+
+**WORKOUT_SUMMARY_V3 (0160).** 42 fixed bytes: `0` start, `4` end, `8` duration s (u32),
+`12` sport type u8, `13` average HR u8, `14` kcal u16, `16` GPS flag, `17` started-from flag,
+`18` exercise load u16, `20`..`35` aerobic/anaerobic results, recovery, warm-up, fat burn,
+endurance and limit (u16 each, not shown yet), `36` u32 (named `pai`), `40` VO2max u16.
+Then `[n]` and n u32 "bases" (`0` = total kcal incl. resting, `1` = AI-data flag,
+`2` = training completion), then `[m]` and m u32 "features". For walk and run sports
+(1, 2, 3, 25, 26, 27, 39) features are steps, distance m, (unknown), max pace, average pace s/km,
+average speed m/h, cadence, stride cm, max stride, then best 3 km / 5 km / 10 km / half /
+marathon times. Other sports lay features out differently, so CMF Desk shows only the common
+fields for them. Check: for the 11-30, 12-01 and 12-09 06:05 walks, steps x stride = distance and
+distance / speed = active time. Sport names come from the app's `NtSportConfig` table (1 = outdoor
+walk). The 12-10 and 12-09 07:08 records are less self-consistent (e.g. 549 steps over 1.72 km):
+that is what the watch sent, and is worth comparing with Nothing X (check C5).
+
+**0155 is the active score, not goals.** 32-byte records: `0` time (23:59:55 of the day it
+covers), `4` total, `8` low, `12` medium, `16` high (each x1000; the app divides by 1000),
+`20` / `22` / `24` minutes at low / medium / high intensity (u16). One record per finished day.
+CMF Desk shows the 7-day sum against Nothing X's goal of 100. Today's score is only on the watch
+until the day ends; the app can ask for it with `ffff/9079` (active-score day report), which
+CMF Desk does not send.
+
+**Training load.** Each workout carries its load (`18`). CMF Desk shows the 7-day sum with the
+app's levels: Low < 150, Optimal < 300, High <= 800, Over above. Nothing X fetches its own 7-day
+figure from its cloud (`AddUpTrainingLoadModel`), so the numbers may differ.
+
+**Goals** stay in CMF Desk's settings (exercise 30 min and stand 12 h by default, editable in the
+Watch tab); no goals packet was found in the synced data.
+
+**Still not decoded:** `0057` (older workout format, never seen), `ffff/a05a` workout GPS tracks,
+`ffff/a0c1` (34 bytes, `01` then zeros on every sync so far).
+
+### Phase status
+- Phase 2: done. Schema 3 re-parses the kept raw packets on first start, so past days gain
+  exercise minutes, stand hours, workouts and active scores.
+- Phase 3: done. Active score and training load use the watch's own numbers instead of an
+  estimate; the dashboard cards can be shown, hidden and reordered (saved as `health_cards`).
+
+### Checks for the user
+- **C5:** compare a workout (date, duration, kcal, distance, average HR) and one day's exercise
+  minutes and stand hours with Nothing X.
+- **C6:** compare the 7-day active score with Nothing X's Active score screen.

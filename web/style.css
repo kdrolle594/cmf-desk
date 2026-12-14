@@ -184,10 +184,37 @@ section .ringcard > svg { width: 170px; height: 170px; }
 .stats dd.warn { color: #ff4b52; }
 .analysis { padding-top: 4px; }
 .analysis dt, .analysis dd { padding-bottom: 10px; border-bottom: 1px dashed var(--line); }
-.dotred::before, .dotwhite::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+.dotred::before, .dotwhite::before, .dotgreen::before, .dotblue::before, .dotgrey::before {
+  content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%;
   margin-right: 8px; vertical-align: 0; }
 .dotred::before { background: var(--red); }
 .dotwhite::before { background: var(--fg); }
+.dotgreen::before { background: #3ec46d; }
+.dotblue::before { background: #6aabf1; }
+.dotgrey::before { background: #7a7a7a; }
+.stats dd.on { color: var(--fg); font-weight: 700; }
+.loadbar { position: relative; display: flex; gap: 2px; height: 8px; margin: 14px 0 26px; }
+.stats + .hint { margin-top: 14px; }
+.loadbar i { display: block; min-width: 0; }
+.loadbar i:first-child { border-radius: 99px 0 0 99px; }
+.loadbar i:last-of-type { border-radius: 0 99px 99px 0; }
+.loadbar .lvl-low { background: #6aabf1; }
+.loadbar .lvl-optimal { background: #3ec46d; }
+.loadbar .lvl-high { background: #c28a1d; }
+.loadbar .lvl-over { background: var(--red); }
+.loadbar b { position: absolute; top: -4px; width: 4px; height: 16px; border-radius: 2px; background: var(--fg);
+  transform: translateX(-2px); }
+.wklist { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 10px; }
+.wkrow { margin: 0; }
+.wkhead { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+.wkhead .hint { margin: 0; }
+.wkfacts { margin: 8px 0 0; color: var(--dim2); font-size: 14px; }
+#exSports { margin-top: 14px; flex-wrap: wrap; }
+.cardlist { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
+.cardrow { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+.cardrow label { flex: 1; }
+.dashfoot { justify-content: space-between; align-items: center; margin-top: 12px; }
+.dashfoot .hint { margin: 0; }
 .phead { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px 16px; }
 .phead .back { grid-column: 1 / -1; color: var(--dim2); font-size: 13px; text-decoration: none; }
 .phead .back:hover { color: var(--fg); }

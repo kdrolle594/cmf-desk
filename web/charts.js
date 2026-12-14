@@ -349,7 +349,9 @@ function range0(a, b, s) { const o = []; for (let v = a; v <= b; v += s) o.push(
 // Concentric progress rings. items: [{value, goal, color, name}] outermost first.
 export function rings(svg, items, size = 160, small = false) {
   clear(svg, size, size, items.map((i) => `${i.name} ${fmt(i.value)} of ${fmt(i.goal)}`).join(", "));
-  const c = size / 2, sw = small ? 5 : 14, gap = small ? 2 : 6;
+  // Thinner rings when there are more than two, so the innermost still fits.
+  const many = items.length > 2;
+  const c = size / 2, sw = small ? (many ? 3.5 : 5) : (many ? 10 : 14), gap = small ? (many ? 1.5 : 2) : (many ? 4 : 6);
   items.forEach((it, i) => {
     const r = c - sw / 2 - i * (sw + gap) - 1;
     if (r <= sw) return;

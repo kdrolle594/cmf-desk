@@ -27,7 +27,7 @@ def test_schema_and_sync_bookkeeping(db):
     db.finish_sync(sid, "ok", 123, {"activity": 2})
     assert db.last_sync() is not None
     assert db._q("PRAGMA journal_mode")[0][0] == "wal"
-    assert db._q("SELECT value FROM meta WHERE key='schema_version'")[0][0] == "2"
+    assert db._q("SELECT value FROM meta WHERE key='schema_version'")[0][0] == "3"
 
 
 def test_store_dedupes(db):
@@ -213,17 +213,49 @@ def test_end_of_day_record_ignored(tmp_path):
     d.close()
 
 
+def _old_db(path, version, activity):
+    """A database as an older build left it: 4-column activity table, no workout tables."""
+    import sqlite3
+    c = sqlite3.connect(path)
+    c.executescript("""
+        CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE raw_packet(id INTEGER PRIMARY KEY AUTOINCREMENT, sync_id INTEGER,
+          received_at REAL, cmd1 INTEGER, cmd2 INTEGER, payload BLOB);
+        CREATE TABLE activity(ts INTEGER PRIMARY KEY, steps INTEGER, distance_m INTEGER,
+          calories INTEGER);""")
+    c.execute("INSERT INTO meta VALUES('schema_version', ?)", (version,))
+    c.executemany("INSERT INTO activity VALUES(?,?,?,?)", activity)
+    return c
+
+
 def test_end_of_day_record_removed_on_open(tmp_path):
     p = tmp_path / "old.db"
-    d = HealthDB(p, tz=TZ)
     eod = ts(2026, 11, 26, 23, 59) + 55
-    d._w("INSERT INTO activity VALUES(?,?,?,?)", (eod, 3694, 2613, 1))   # stored by an old build
-    d._w("UPDATE meta SET value='1' WHERE key='schema_version'")
-    d.close()
+    c = _old_db(p, "1", [(eod, 3694, 2613, 1)])
+    c.commit(); c.close()
     d = HealthDB(p, tz=TZ)
     assert d._q("SELECT COUNT(*) FROM activity")[0][0] == 0
-    assert d.get_meta("schema_version") == "2"
+    assert d.get_meta("schema_version") == "3"
     d.close()
+
+
+def test_upgrade_to_3_reparses_kept_packets(tmp_path):
+    from tests.test_healthparse import ACT_REC, ACTIVE_DAY, WORKOUT
+    p = tmp_path / "old.db"
+    t = int.from_bytes(ACT_REC[:4], "little")
+    c = _old_db(p, "2", [(t, 6233, 4088, (50 << 16) | 200), (t - 3600, 10, 5, (7 << 16) | 9)])
+    c.executemany("INSERT INTO raw_packet(cmd1, cmd2, payload) VALUES(?,?,?)",
+                  [(0x56, 1, ACT_REC), (0x160, 1, WORKOUT), (0x155, 1, ACTIVE_DAY)])
+    c.commit(); c.close()
+    d = HealthDB(p, tz=TZ)
+    assert d.get_meta("schema_version") == "3"
+    rows = dict((r[0], r[1:]) for r in d._q("SELECT * FROM activity"))
+    assert rows[t] == (6233, 4088, 200, 50, 2, 689)
+    assert rows[t - 3600] == (10, 5, 9, 7, None, None)   # no raw packet: split, nothing lost
+    assert d._q("SELECT steps, load FROM workout") == [(929, 15)]
+    assert d._q("SELECT total, high_min FROM active_score") == [(62, 23)]
+    d.close()
+    assert HealthDB(p, tz=TZ)._q("SELECT COUNT(*) FROM workout") == [(1,)]   # no second pass
 
 
 def test_hourly_bucket_is_the_hour_before_the_snapshot(db):
@@ -251,10 +283,11 @@ def test_older_sleep_snapshot_does_not_replace_newer(db):
     assert n["wake"] == s + 2400
 
 
-def test_kcal_is_low_16_bits_of_calories_field(db):
-    # The field packs two 16-bit values; the low one is the day's kcal (e.g. 0x000B0139 -> 313).
-    db.store(ParsedRows(activity=[(ts(2026, 11, 27, 23), 4470, 1833, 0x000B0139)]))
-    assert db.day("2026-11-27")["kcal"] == 313
+def test_day_has_exercise_stand_and_total_kcal(db):
+    db.store(ParsedRows(activity=[(ts(2026, 11, 27, 9), 4470, 1833, 313, 11, 3, 900),
+                                  (ts(2026, 11, 27, 23), 5000, 2000, 340, 12, 6, 1900)]))
+    d = db.day("2026-11-27")
+    assert (d["kcal"], d["exercise_min"], d["stand_h"], d["total_kcal"]) == (340, 12, 6, 1900)
 
 
 def test_nights_lists_sleep_nights_without_activity(db):
@@ -291,3 +324,45 @@ def test_trends_change_needs_5_days_in_previous_period(db):
     assert st["prev_avg"] is not None and st["change"] is None
     _fill(db, 33)
     assert db.trends("4w", "2026-11-27")["steps"]["change"] is not None
+
+
+def _wk(start, sport=1, load=10, kcal=100, steps=1000, dist=800):
+    return {"start": start, "end": start + 1800, "duration_s": 1800, "sport": sport, "avg_hr": 110,
+            "kcal": kcal, "total_kcal": kcal + 30, "load": load, "steps": steps, "distance_m": dist,
+            "pace_s_km": 900, "speed_m_h": 4000, "cadence": 100, "stride_cm": 70, "vo2max": None}
+
+
+def test_workouts_period_filter_and_latest(db):
+    db.store(ParsedRows(workouts=[_wk(ts(2026, 12, 7, 8)), _wk(ts(2026, 12, 9, 8), sport=5),
+                                  _wk(ts(2026, 12, 10, 8), kcal=50), _wk(ts(2026, 11, 20, 8))]))
+    w = db.workouts("w", "2026-12-10")          # Mon 12-07 .. Sun 12-13
+    assert [x["start"] for x in w["workouts"]] == [ts(2026, 12, 10, 8), ts(2026, 12, 9, 8),
+                                                   ts(2026, 12, 7, 8)]
+    assert w["totals"] == {"sessions": 3, "kcal": 250, "duration_s": 5400, "distance_m": 2400}
+    assert [s["name"] for s in w["sports"]] == ["Outdoor walk", "Outdoor cycling"]
+    assert db.workouts("w", "2026-12-10", sport=5)["totals"]["sessions"] == 1
+    assert db.workouts("m", "2026-11-05")["totals"]["sessions"] == 1
+    assert db.latest_workout()["start"] == ts(2026, 12, 10, 8)
+    assert db.latest_workout()["name"] == "Outdoor walk"
+
+
+def test_active_score_week(db):
+    eod = lambda d: ts(2026, 12, d, 23, 59) + 55
+    db.store(ParsedRows(active_score=[(eod(4), 30, 10, 10, 10, 5, 5, 5), (eod(8), 62, 20, 20, 22, 60, 44, 23),
+                                      (eod(9), 59, 14, 38, 7, 42, 87, 6), (eod(1), 99, 0, 0, 0, 0, 0, 0)]))
+    a = db.active_score("2026-12-10")          # 12-04 .. 12-10
+    assert a["score"] == 151 and a["goal"] == 100
+    assert [x["total"] for x in a["days"]] == [30, None, None, None, 62, 59, None]
+    assert a["latest"]["date"] == "2026-12-09" and a["latest"]["medium_min"] == 87
+    assert db.active_score("2026-11-20")["has_data"] is False
+
+
+def test_training_load_week_and_bands(db):
+    db.store(ParsedRows(workouts=[_wk(ts(2026, 12, 9, 6), load=17), _wk(ts(2026, 12, 9, 7), load=29),
+                                  _wk(ts(2026, 12, 10, 11), load=15), _wk(ts(2026, 12, 2, 9), load=99)]))
+    t = db.training_load("2026-12-10")
+    assert t["load"] == 61 and t["band"] == "Low" and t["workouts"] == 3
+    assert t["days"][-2:] == [{"date": "2026-12-09", "load": 46}, {"date": "2026-12-10", "load": 15}]
+    from backend.healthdb import load_band
+    assert [load_band(x) for x in (149, 150, 299, 300, 800, 801)] == \
+        ["Low", "Optimal", "Optimal", "High", "High", "Over"]

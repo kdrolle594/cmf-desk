@@ -3,8 +3,8 @@
 Usage:  python health_check.py [path\\to\\health.db] [--date YYYY-MM-DD] [--max N]
 
 Prints, per watch command, how many packets were stored and their first and last dates;
-the hex of packets CMF Desk keeps but does not decode yet (workouts, 0155, a0c1); and the day's
-ACTIVITY_DATA records with their 16 unknown bytes. It opens the database read-only and never
+the hex of packets CMF Desk keeps but does not decode yet (old-style workouts, GPS, a0c1); and
+the day's ACTIVITY_DATA records with their extra bytes. It opens the database read-only and never
 talks to the watch, so it is safe to run while CMF Desk is running. Nothing is sent anywhere.
 """
 from __future__ import annotations
@@ -23,10 +23,11 @@ NAMES = {
     (0x0160, 0x0001): "WORKOUT_SUMMARY_V3",
     (0xFFFF, 0xA05A): "WORKOUT_GPS",
     (0x00E0, 0x0001): "HEART_RATE_WORKOUT",
-    (0x0155, 0x0001): "0155/0001 (maybe goals)",
+    (0x0155, 0x0001): "ACTIVE_SCORE_DAY",
     (0xFFFF, 0xA0C1): "ffff/a0c1",
 }
-UNDECODED = [(0x0057, 0x0001), (0x0160, 0x0001), (0xFFFF, 0xA05A), (0x0155, 0x0001), (0xFFFF, 0xA0C1)]
+# Not decoded by CMF Desk yet (0160 workouts and 0155 active score are, since schema 3).
+UNDECODED = [(0x0057, 0x0001), (0xFFFF, 0xA05A), (0xFFFF, 0xA0C1)]
 ACT = struct.Struct("<Iiii")
 ACT_LEN = 32
 
