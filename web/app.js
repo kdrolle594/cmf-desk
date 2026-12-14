@@ -2,6 +2,7 @@ const API = location.origin.startsWith("http://localhost") || location.origin.st
   ? "" : "http://localhost:8765";
 import * as health from "./health.js";
 import * as news from "./news.js";
+import * as workout from "./workout.js";
 import { clock } from "./charts.js";
 
 const $ = (s) => document.querySelector(s);
@@ -65,6 +66,7 @@ function handle(e) {
       health.refresh(currentTab());
       break;
     case "news_state": case "news_cmd": news.handle(e); break;
+    case "workout": case "workout_cue": workout.handle(e); break;
     case "slides": setSlides(e); log(e.on ? (e.blank ? "slide remote: screen black" : "slide remote on") : "slide remote off"); break;
   }
 }
@@ -83,7 +85,7 @@ function setSynced(ts, busy = false) {
 
 // ---- tabs (location.hash) ----
 // "#health/sleep" shows the sleep page; the Health link stays lit on every health page.
-const TABS = [...health.ROUTES, "trends", "news", "watch"];
+const TABS = [...health.ROUTES, "trends", "news", "workout", "watch"];
 function currentTab() {
   const t = location.hash.slice(1);
   if (health.ALIASES[t]) { history.replaceState(null, "", "#" + health.ALIASES[t]); return health.ALIASES[t]; }
@@ -97,6 +99,7 @@ function showTab() {
   if (top === "health") window.scrollTo(0, 0);
   health.refresh(t);
   if (t === "news") news.show();
+  if (t === "workout") workout.show();
 }
 window.addEventListener("hashchange", showTab);
 
@@ -222,5 +225,6 @@ $("#slideRemote").onchange = async () => {
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 health.init(api);
 news.init(api, wsSend);
+workout.init(api, clock);
 showTab();
 connectWS();

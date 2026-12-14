@@ -18,6 +18,7 @@
     <a href="#health" data-tab="health">Health</a>
     <a href="#trends" data-tab="trends">Trends</a>
     <a href="#news" data-tab="news">News</a>
+    <a href="#workout" data-tab="workout">Workout</a>
     <a href="#watch" data-tab="watch">Watch</a>
   </nav>
   <div class="status">
@@ -270,6 +271,58 @@
       <button>ADD</button>
     </form>
     <p class="hint" id="newsAddMsg" hidden></p>
+  </div>
+</section>
+
+<section class="page" data-page="workout" hidden>
+  <div class="card">
+    <h2>CURLS</h2>
+    <div class="top">
+      <div>
+        <div class="label" id="wkSetNo"></div>
+        <div class="big" id="wkCount">0</div>
+        <div class="sub" id="wkStatus"></div>
+      </div>
+      <div class="wkctl">
+        <div class="wkplan">
+          <label class="block">Sets
+            <input type="number" id="wkSets" min="1" max="20" value="3">
+          </label>
+          <label class="block">Reps per set
+            <input type="number" id="wkTarget" min="1" max="200" placeholder="e.g. 12">
+          </label>
+          <label class="block">Weight per dumbbell
+            <input type="number" id="wkWeight" min="0" max="1000" step="0.5" placeholder="e.g. 25">
+          </label>
+          <label class="block">Unit
+            <select id="wkUnit"><option value="lb">lb</option><option value="kg">kg</option></select>
+          </label>
+          <label class="block">Rest (seconds)
+            <input type="number" id="wkRestS" min="0" max="900" step="15" value="60">
+          </label>
+        </div>
+        <div class="row">
+          <button id="wkStart">START WORKOUT</button>
+          <button id="wkFinish" class="ghost" disabled>FINISH SET</button>
+          <button id="wkNext" class="ghost" hidden>START NEXT SET</button>
+        </div>
+        <div class="row">
+          <button id="wkMinus" class="ghost" disabled aria-label="Remove one rep">&minus;1</button>
+          <button id="wkPlus" class="ghost" disabled aria-label="Add one rep">+1</button>
+          <button id="wkStop" class="ghost" disabled>END WORKOUT</button>
+        </div>
+        <label class="toggle"><input type="checkbox" id="wkVoice" checked><span></span>Speak when a set or rest ends</label>
+      </div>
+    </div>
+    <svg class="wkspark" viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-label="Forearm angle over the last 30 seconds">
+      <polyline id="wkSpark" points="" fill="none" stroke="currentColor" stroke-width="2"></polyline>
+    </svg>
+    <p class="hint">Start each set with your arm straight down and still for a second. A set ends by itself when it reaches its reps, then the rest starts and the next set begins when it runs out. Leave Reps per set empty to end each set with Finish set.</p>
+    <p class="hint" id="wkMsg" hidden></p>
+  </div>
+  <div class="card">
+    <div class="top"><h2>TODAY</h2><span class="synced" id="wkTotal"></span></div>
+    <ul class="wksets" id="wkHistory"></ul>
   </div>
 </section>
 

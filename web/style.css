@@ -243,3 +243,13 @@ body.imperial .metric-only, body:not(.imperial) .imperial-only { display: none; 
   .phead .ptitle { font-size: 24px; }
   .pnav .plabel { min-width: 0; flex: 1; }
 }
+
+/* ---- workout tab ---- */
+.wkctl { display: grid; gap: 8px; min-width: 220px; }
+.wkctl .row { margin: 0; }
+.wkplan { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.wkctl .toggle { margin: 4px 0 0; }
+.wkspark { width: 100%; height: 60px; color: var(--red); margin-bottom: 12px; }
+.wksets { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+.wksets li { padding: 8px 0; border-top: 1px solid var(--line); }
+#wkMsg.err { color: var(--red); }

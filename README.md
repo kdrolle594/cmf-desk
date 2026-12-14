@@ -25,6 +25,8 @@ Watch ⇄ BLE ⇄ Python (Bleak + FastAPI) ⇄ WebSocket ⇄ PWA (browser / inst
   guides, not medical advice. Trends shows longer-term charts and local insights
 - Approve or deny Claude Code permission prompts from the watch with a quick reply
 - Slide remote: the watch's music buttons and crown move slides during a presentation
+- Curl counter: counts dumbbell curls live from the watch accelerometer, in sets with weight and rest
+  time, and says out loud when a set or rest ends (Workout tab)
 - Tray icon with Open / Sync now / Start with Windows / Approve from watch / Slide remote / Quit, and a reminder if the watch
   hasn't synced in 2 days
 
@@ -123,6 +125,35 @@ The keys go to whichever window has focus. **Slide keys** in the settings picks 
 (what USB clickers send, the default) or Right / Left arrows. Slide remote always starts off when
 CMF Desk starts, so it can't take over the music buttons by accident.
 
+## Curl counter
+Counts dumbbell curls from the watch's accelerometer. It assumes you curl both arms at once: it
+reads the arm that wears the watch, the weight is per dumbbell, and the total lifted counts both dumbbells.
+1. Connect the watch and open the **Workout** tab. Set the plan: sets, reps per set, dumbbell
+   weight per dumbbell (lb or kg) and rest time. The page remembers it for next time.
+2. Let your arm hang straight and still, then press **Start workout**. The first second of each set
+   sets the "arm straight" position.
+3. Curl. The count goes up at the bottom of each rep. When a set reaches its reps it ends by
+   itself: CMF Desk says "Set 1 done. 12 curls at 25 pounds each. Rest 60 seconds." and the watch buzzes.
+4. The rest counts down. CMF Desk says "10 seconds", then at 3 seconds "Rest over. Arm down for set 2
+   of 3". At 0:00 it beeps twice, says "Go", the watch buzzes and counting starts, so a curl started at
+   0:00 counts. **Start next set** skips the rest.
+5. After the last set it says "Workout done" with the total.
+
+- **−1 / +1** fix a miscount. **Finish set** ends a set early (and is how sets end when Reps per set
+  is empty). **End workout** stops everything and saves the set that's counting.
+- A set with no reps isn't saved; the workout waits on the same set until you start it again.
+- You can change the weight during a workout; it applies to the set that's counting and later ones.
+- Turn off **Speak when a set or rest ends** to keep it quiet. The voice is the browser's own
+  (Windows' speech voices), so it needs no install and nothing leaves the PC. If CMF Desk is open in
+  two windows, both speak.
+- Every set's watch readings are saved to `%APPDATA%\CMFDesk\curl-logs\` (newest 30 kept), so a
+  miscounted set can be sent in to tune the counter. They stay on the PC.
+- Today's list shows each set with its weight, and the day's total weight lifted (both dumbbells).
+
+CMF Desk reads the accelerometer with the read-only `AT GETGSENSOR` query, about 5 times a second,
+and only while a set is running. To check what your watch sends, run `python gsensor_probe.py` with
+CMF Desk running; it logs 20 s of readings to `%APPDATA%\CMFDesk\gsensor-<time>.log`.
+
 ## Pairing notes
 - First pairing asks the watch for its secret over the "shell" channel (`AT GETSECRET`). This is the same flow Gadgetbridge uses.
 - If pairing fails, the watch is probably still bonded to Nothing X. Unpair it in Nothing X (or factory reset the watch), then try again.
@@ -142,6 +173,8 @@ CMF Desk starts, so it can't take over the music buttons by accident.
 | `backend/insights.py` | Local insight rules for the Trends tab |
 | `backend/tray.py`, `pcactivity.py` | Tray icon, Start with Windows, last-PC-use time per night |
 | `backend/slides.py` | Slide remote: watch music buttons to Page Up / Page Down (or arrows) and black screen |
+| `backend/gsensor.py`, `reps.py`, `workouts.py` | Curl counter: accelerometer polling, rep counting, sets, rest and saved sets |
+| `gsensor_probe.py` | Read-only accelerometer probe through the running app |
 | `backend/approvals.py`, `claude_hook.py` | Watch quick-reply approvals for Claude Code prompts, and the hook script |
 | `web/` | The PWA: UI, manifest and service worker |
 | `scan.py` | Standalone BLE scanner/debug tool |

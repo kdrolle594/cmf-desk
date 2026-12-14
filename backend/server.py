@@ -20,8 +20,9 @@ from pydantic import BaseModel, Field, field_validator
 
 import time
 
-from . import config, insights, media, news, newsfeeds, notifications, nowplaying, pcactivity, weather
+from . import config, gsensor, insights, media, news, newsfeeds, notifications, nowplaying, pcactivity, weather
 from .slides import SlideRemote
+from .workouts import SetStore, Workout, count_words, set_done_text, workout_done_text
 from .approvals import PHRASES, Approvals, load_key, sign
 from .healthdb import HealthDB
 from .podcastplayer import PodcastPlayer
@@ -38,7 +39,9 @@ async def broadcast(event: dict) -> None:
     # news_state and the watch's news acks (one per 5 s tick) are frequent; keep them out of
     # the replay log so a new page still gets recent lines. Pages read GET /api/news.
     # slides events too: a replayed old state could undo the fresh status a new page reads.
-    if event["type"] not in ("news_state", "news", "slides"):
+    # workout events come 5 times a second during a set and are live state only, and a
+    # replayed workout_cue would make a newly opened page speak an old cue.
+    if event["type"] not in ("news_state", "news", "slides", "workout", "workout_cue"):
         event_log.append(event)
         del event_log[:-100]
     syncer.handle_event(event)
@@ -90,6 +93,120 @@ syncer = Syncer(watch, db)
 sync_wake = asyncio.Event()
 last_snapshot: nowplaying.Snapshot | None = None
 slides = SlideRemote()                 # slide mode is never saved: it starts off
+workout = Workout(SetStore(Path(os.getenv("CMFDESK_WORKOUT_DB") or DB_PATH.parent / "workouts.db")),
+                  trace_dir=DB_PATH.parent / "curl-logs")
+
+
+def _on_gsensor(sample: gsensor.Sample) -> None:
+    _spawn(handle_gsensor(sample))
+
+
+def _on_gsensor_status(_status: str) -> None:
+    _spawn(broadcast_workout())
+
+
+# The watch is only polled while a curl set is running.
+gpoll = gsensor.Poller(watch.shell_query, _on_gsensor, _on_gsensor_status)
+
+
+def workout_state() -> dict:
+    return {**workout.state(), "sensor": gpoll.status}
+
+
+async def broadcast_workout() -> None:
+    await broadcast({"type": "workout", **workout_state()})
+
+
+async def handle_gsensor(sample: gsensor.Sample) -> None:
+    t, x, y, z = sample
+    workout.feed(t, x, y, z)
+    await broadcast_workout()
+    await _check_target()
+
+
+async def _check_target() -> None:
+    if workout.reached_target():
+        await finish_set()
+
+
+REST_WARN_S = 10      # say "10 seconds" this long before a rest ends
+READY_S = 3           # "rest over, arm down" comes this long before the rest ends; counting starts at 0:00
+rest_task: asyncio.Task | None = None
+
+
+async def cue(kind: str, text: str) -> None:
+    """Something for the Workout page to say out loud."""
+    await broadcast({"type": "workout_cue", "cue": kind, "text": text})
+
+
+async def _buzz(body: str) -> None:
+    if watch.state == "connected":
+        try:
+            await watch.notify("CMF Desk", body)
+        except Exception as e:
+            log.warning("workout notification failed: %s", e)
+
+
+def _cancel_rest() -> None:
+    global rest_task
+    t, rest_task = rest_task, None
+    if t and t is not asyncio.current_task():
+        try:
+            t.cancel()
+        except RuntimeError:           # its event loop is already closed
+            pass
+
+
+async def _begin_set() -> None:
+    _cancel_rest()
+    workout.begin_set()
+    gpoll.start()
+    await broadcast_workout()
+
+
+async def finish_set() -> dict | None:
+    """End the counting set: save it, then rest or finish the workout."""
+    global rest_task
+    row, nxt = workout.finish_set()     # first, so readings still arriving are ignored
+    await gpoll.stop()
+    if nxt == "done":
+        await _workout_over(row)
+    elif nxt == "rest" and row:
+        await cue("set_done", set_done_text(row, workout.sets, workout.rest_s, workout.unit))
+        await _buzz(f"Set {row['set_no']} done: {count_words(row['reps'], row['exercise'])}")
+        if workout.rest_until is not None:
+            _cancel_rest()
+            rest_task = asyncio.create_task(_rest())
+    await broadcast_workout()
+    return row
+
+
+async def _workout_over(last: dict | None) -> None:
+    if workout.done:
+        await cue("workout_done", workout_done_text(workout.done, last))
+        await _buzz(f"Workout done: {count_words(sum(r['reps'] for r in workout.done))}")
+
+
+async def _rest() -> None:
+    """Count down the rest, then start the next set."""
+    left = workout.rest_left() or 0
+    if left > REST_WARN_S + 2:
+        await asyncio.sleep(left - REST_WARN_S)
+        await cue("rest_soon", f"{REST_WARN_S} seconds.")
+    left = workout.rest_left() or 0
+    if left > READY_S:
+        await asyncio.sleep(left - READY_S)
+    if workout.phase != "resting":
+        return
+    nxt = workout.set_no + 1
+    await cue("rest_over", f"Rest over. Arm down for set {nxt} of {workout.sets}.")
+    await asyncio.sleep(workout.rest_left() or 0)
+    if workout.phase != "resting":
+        return
+    # Counting starts exactly when the timer shows 0:00, so a curl started at 0:00 counts.
+    await _begin_set()
+    await cue("go", "Go.")
+    await _buzz(f"Set {nxt} of {workout.sets}: go")
 
 
 async def push_music(s: nowplaying.Snapshot) -> None:
@@ -356,6 +473,8 @@ async def lifespan(_app: FastAPI):
     yield
     for t in tasks:
         t.cancel()
+    _cancel_rest()
+    await gpoll.stop()
     await watch.disconnect()
 
 
@@ -442,6 +561,22 @@ class SlidesReq(BaseModel):
     on: bool
 
 
+class WorkoutStartReq(BaseModel):
+    target: int | None = Field(None, ge=1, le=200)     # reps per set; None counts until you stop
+    sets: int = Field(1, ge=1, le=20)
+    weight: float | None = Field(None, ge=0, le=1000)  # dumbbell weight
+    unit: Literal["lb", "kg"] = "lb"
+    rest_s: int = Field(0, ge=0, le=900)               # rest between sets
+
+
+class WorkoutWeightReq(BaseModel):
+    weight: float | None = Field(None, ge=0, le=1000)
+
+
+class WorkoutAdjustReq(BaseModel):
+    delta: Literal[-1, 1]
+
+
 class ApprovalReq(BaseModel):
     tool: str
     summary: str = ""
@@ -452,7 +587,7 @@ class ApprovalReq(BaseModel):
 async def status():
     cfg = config.load()
     return {"state": watch.state, "info": watch.info, "address": cfg.get("last_address"),
-            "last_sync": db.last_sync(), "slides": slides.state(),
+            "last_sync": db.last_sync(), "slides": slides.state(), "workout": workout_state(),
             "settings": {k: cfg.get(k) for k in SETTING_KEYS}}
 
 
@@ -715,6 +850,91 @@ async def approval(req: ApprovalReq, request: Request):
 async def slide_mode(req: SlidesReq):
     """Slide remote on/off (the Watch tab and the tray menu)."""
     return await set_slide_mode(req.on)
+
+
+@app.get("/api/gsensor")
+async def gsensor_read():
+    """One raw accelerometer reply (read-only shell query), for gsensor_probe.py."""
+    if watch.state != "connected":
+        raise HTTPException(409, "The watch isn't connected.")
+    began = time.monotonic()
+    try:
+        raw = await watch.shell_query(gsensor.QUERY)
+    except Exception as e:
+        raise HTTPException(502, f"The watch didn't answer: {e}")
+    return {"raw": raw, "parsed": gsensor.parse(raw), "ms": round((time.monotonic() - began) * 1000)}
+
+
+@app.get("/api/workout")
+async def workout_get():
+    return {**workout_state(), "history": workout.store.day(Date.today())}
+
+
+@app.post("/api/workout/start")
+async def workout_start(req: WorkoutStartReq):
+    """Start a curl workout: CMF Desk polls the watch accelerometer while a set is counting."""
+    if workout.in_workout:
+        raise HTTPException(409, "A workout is already running.")
+    if watch.state != "connected":
+        raise HTTPException(409, "Connect the watch first.")
+    workout.start(req.target, sets=req.sets, weight=req.weight, unit=req.unit, rest_s=req.rest_s)
+    gpoll.start()
+    await broadcast_workout()
+    return workout_state()
+
+
+@app.post("/api/workout/finish")
+async def workout_finish():
+    """End the counting set early, before its target."""
+    if not workout.active:
+        raise HTTPException(409, "No set is running.")
+    saved = await finish_set()
+    return {**workout_state(), "saved": saved, "history": workout.store.day(Date.today())}
+
+
+@app.post("/api/workout/next")
+async def workout_next():
+    """Start the next set now, skipping what's left of the rest."""
+    if workout.phase != "resting":
+        raise HTTPException(409, "Not resting between sets.")
+    if watch.state != "connected":
+        raise HTTPException(409, "Connect the watch first.")
+    await _begin_set()
+    return workout_state()
+
+
+@app.post("/api/workout/weight")
+async def workout_weight(req: WorkoutWeightReq):
+    """Change the dumbbell weight for the current and later sets."""
+    if not workout.in_workout:
+        raise HTTPException(409, "No workout is running.")
+    workout.set_weight(req.weight)
+    await broadcast_workout()
+    return workout_state()
+
+
+@app.post("/api/workout/stop")
+async def workout_stop():
+    """End the whole workout, saving the counting set if it has reps."""
+    _cancel_rest()
+    was_on = workout.in_workout
+    saved = workout.stop()
+    await gpoll.stop()
+    if was_on:
+        await _workout_over(saved)
+    await broadcast_workout()
+    return {**workout_state(), "saved": saved, "history": workout.store.day(Date.today())}
+
+
+@app.post("/api/workout/adjust")
+async def workout_adjust(req: WorkoutAdjustReq):
+    """Fix a miscount by one rep."""
+    if not workout.active:
+        raise HTTPException(409, "No set is running.")
+    workout.adjust(req.delta)
+    await _check_target()
+    await broadcast_workout()
+    return workout_state()
 
 
 @app.post("/api/settings")
